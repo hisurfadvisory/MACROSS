@@ -85,6 +85,15 @@
     psc():
         execute a system command
 
+    restCall():
+        send a REST request and get parsed JSON back (retries, token refresh)
+
+    jsonPath():
+        get a value out of parsed JSON with a dotted path, e.g. "choices.0.text"
+
+    aiAsk():
+        send a prompt to an AI provider through a provider profile
+
     gerwalk():
         decode/encode base64 or hexadecimal
 
@@ -120,6 +129,10 @@ from .macross import (
     minmay,
     kawamori,
     psc,
+    restCall,
+    jsonPath,
+    aiAsk,
+    RestError,
     rgx,
     screenResults,
     screenResultsForm,
