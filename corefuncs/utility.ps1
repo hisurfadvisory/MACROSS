@@ -446,8 +446,8 @@ function consoleDebug($x=$null,$ch=$null){
                 w "`n  Log file >  " g -i
                 $z = Read-Host
 
-                if([int]$z -and $la[$z-1]){
-                    $lf = $la[$z-1]; $logmsgs = New-Object System.Collections.ArrayList
+                if($z -match '^\d+$' -and [int]$z -ge 1 -and $la[[int]$z-1]){    ## 'q' or other text: no cast error
+                    $lf = $la[[int]$z-1]; $logmsgs = New-Object System.Collections.ArrayList
                     foreach($mm in Get-Content "$dyrl_LOG\$lf"){
                         gerwalk $mm
                         $logmsgs.Add($dyrl_PT) > $null
@@ -2393,6 +2393,277 @@ function decodeDoc($filepath,[switch]$nosave,$outfile=$null,[switch]$images){   
         $error[0]
         Read-Host
     }
+}
+
+################################################################################################
+##                                 REST + AI HELPERS
+## restCall knows HOW to talk HTTP; a provider "profile" (a hashtable kept in the diamond)
+## knows WHO it's talking to: auth, request body, and where the answer is in the response.
+## Core never sees a provider name. aiAsk ties the two together for AI providers.
+################################################################################################
+function restCall(){   #mp
+    <#
+    ||shorthelp||
+    Send a REST request and get the parsed JSON back. Handles TLS 1.2, UTF-8, retries and
+    token refresh so your diamonds don't have to.
+    Usage:
+        restCall -uri URL [-method GET|POST|...] [-body OBJECT_OR_JSON] [-headers HASHTABLE]
+            [-auth SCRIPTBLOCK [-authCtx OBJECT]] [-timeout SECONDS] [-retry N]
+            [-errPath PATHS] [-raw]
+
+    ||longhelp||
+    Sends a REST request and returns the parsed JSON (or the response text with -raw). It
+    handles the things every API diamond needs:
+        -TLS 1.2 on PowerShell 5.1
+        -UTF-8 request and response bodies (5.1 mangles non-ASCII text otherwise)
+        -retries with backoff on 429/5xx or no response, honoring the server's Retry-After
+        -one error format on PowerShell 5.1 and 7
+
+    -body can be a hashtable/object (converted to JSON) or a string that's already JSON.
+
+    -auth is a scriptblock that returns a hashtable of headers. It runs before every attempt
+    as  & $auth $force $authCtx  . If the server answers 401, it runs once more with
+    $force = $true (so a session token can be refreshed) and the request is retried. Keep any
+    token cache in the -authCtx hashtable, not in $Script: variables (diamonds are dot-sourced).
+
+    -errPath lists jsonPath strings to try for the error text in a failed response's body.
+    The default tries 'error.message','error','message','detail'.
+
+    -retry also applies to timeouts, so send -retry 0 for long or expensive calls.
+
+    Failures throw an exception whose .Data['status'] is the HTTP code (0 = no response), and
+    are logged with errLog as METHOD + scheme://host/path only: headers, bodies and query
+    strings (which can hold keys) are never logged.
+
+    Private CAs: install the CA in the Windows trust store. restCall never skips certificate
+    checks. Proxies come from the system settings, like any Invoke-WebRequest.
+
+    ||examples||
+    Plain GET:
+        $tags = restCall "http://10.0.0.5:11434/api/tags"
+
+    Bearer token from kawamori, cached in a hashtable:
+        $V = @{ key = 'virustotal-Ab3dE9xQ2mPz' }
+        $auth = { param($force,$c) if($force -or -not $c.tok){ $c.tok = kawamori $c.key }; @{ 'x-apikey' = $c.tok } }
+        $r = restCall "https://www.virustotal.com/api/v3/files/$hash" -auth $auth -authCtx $V
+
+    Catching an error:
+        try{ $r = restCall $uri -method POST -body @{ q = $PROTOCULTURE } }
+        catch{ if($_.Exception.Data['status'] -eq 404){ 'not found' }else{ diamondFault $_ -s 'MYSCRIPT'; Return } }
+    #>
+    param(
+        [Parameter(Mandatory=$true)][string]$uri,
+        [string]$method = 'GET',
+        $body = $null,
+        [hashtable]$headers = @{},
+        [scriptblock]$auth = $null,
+        $authCtx = $null,
+        [int]$timeout = 30,
+        [int]$retry = 2,
+        [string[]]$errPath = @('error.message','error','message','detail'),
+        [switch]$raw
+    )
+    if($PSVersionTable.PSEdition -ne 'Core'){
+        [Net.ServicePointManager]::SecurityProtocol =
+            [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    }
+    $u = [Uri]$uri
+    $where = "$($method.ToUpper()) $($u.Scheme)://$($u.Authority)$($u.AbsolutePath)"  ## no query string: it can hold keys
+
+    $p = @{ Uri = $uri; Method = $method; TimeoutSec = $timeout; UseBasicParsing = $true; ErrorAction = 'Stop' }
+    if($null -ne $body){
+        if($body -is [string]){ $j = $body }else{ $j = ConvertTo-Json -InputObject $body -Depth 20 -Compress }
+        $p.Body = [Text.Encoding]::UTF8.GetBytes($j)
+        $p.ContentType = 'application/json; charset=utf-8'
+    }
+
+    $force = $false; $reauthed = $false; $tries = 0
+    $pp = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
+    try{
+        while($true){
+            $h = @{} + $headers
+            if($auth){
+                $a = & $auth $force $authCtx
+                if($a){ foreach($k in $a.Keys){ $h[$k] = $a[$k] } }
+            }
+            $force = $false
+            $p.Headers = $h
+            try{
+                $r = Invoke-WebRequest @p
+                $txt = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray())
+                if($raw -or -not $txt.Trim()){ Return $txt }
+                Return ($txt | ConvertFrom-Json)
+            }
+            catch{
+                $code = 0
+                $resp = $_.Exception.Response
+                if($resp){ try{ $code = [int]$resp.StatusCode }catch{} }
+                $msg = $_.Exception.Message
+                if($_.ErrorDetails -and $_.ErrorDetails.Message){
+                    $msg = $_.ErrorDetails.Message
+                    try{
+                        $ej = $msg | ConvertFrom-Json
+                        foreach($ep in $errPath){
+                            $v = jsonPath $ej $ep
+                            if($v -is [string] -and $v){ $msg = $v; Break }
+                        }
+                    }catch{}
+                }
+
+                ## 401: let the auth scriptblock refresh its token once
+                if($code -eq 401 -and $auth -and -not $reauthed){ $reauthed = $true; $force = $true; Continue }
+
+                ## 429 / 5xx / no response: back off and retry
+                if(($code -eq 0 -or $code -eq 429 -or $code -ge 500) -and $tries -lt $retry){
+                    $tries++
+                    $wait = [math]::Min(30, [math]::Pow(2, $tries))
+                    $ra = $null
+                    try{
+                        if($resp.Headers.RetryAfter){ $ra = $resp.Headers.RetryAfter.Delta.TotalSeconds }   ## PS 7
+                        else{ $ra = $resp.Headers['Retry-After'] }                                         ## PS 5.1
+                    }catch{}
+                    if("$ra" -match '^\d+(\.\d+)?$'){ $wait = [math]::Min(60, [double]"$ra") }
+                    Start-Sleep -Milliseconds ([int]($wait * 1000))
+                    Continue
+                }
+
+                $c = if($code){ "$code" }else{ 'no response' }
+                errLog 'WARN' "restCall: $where -> $c" "$msg"
+                $ex = New-Object Exception("$where -> ${c}: $msg")
+                $ex.Data['status'] = $code
+                throw $ex
+            }
+        }
+    }
+    finally{ $ProgressPreference = $pp }
+}
+
+function jsonPath($obj,[string]$path){   #mp
+    <#
+    ||shorthelp||
+    Get a value out of parsed JSON (or nested hashtables) with a dotted path.
+    Usage:
+        jsonPath OBJECT 'path.to.0.value'
+
+    ||longhelp||
+    Walks parsed JSON one part at a time. Numeric parts index arrays. Returns $null if any
+    part is missing, so you can name fields an API only sometimes sends without wrapping
+    every lookup in a check. AI provider profiles use these paths to say where the reply,
+    token counts and error text are in each provider's response (see aiAsk).
+
+    ||examples||
+    $r = restCall $uri
+    jsonPath $r 'choices.0.message.content'
+    jsonPath $r 'usage.total_tokens'
+    jsonPath @{ a = @(@{ b = 1 }) } 'a.0.b'       ## 1
+    #>
+    if(-not $path){ Return $null }
+    foreach($part in ($path -split '\.')){
+        if($null -eq $obj){ Return $null }
+        if($part -match '^\d+$'){ $obj = @($obj)[[int]$part] }
+        elseif($obj -is [Collections.IDictionary]){ $obj = $obj[$part] }
+        else{ $obj = $obj.$part }
+    }
+    Return $obj
+}
+
+function aiAsk(){   #mp
+    <#
+    ||shorthelp||
+    Send one prompt to an AI provider through a provider profile, and get back the same
+    result object no matter which provider answered.
+    Usage:
+        aiAsk -p PROFILE -prompt TEXT [-system TEXT] [-opts HASHTABLE] [-timeout SECONDS]
+
+    ||longhelp||
+    The profile is a hashtable your diamond builds. It describes the provider; aiAsk and
+    restCall do the rest:
+        name, base, path    a label for the logs, the base URL, and the endpoint path
+        auth                { param($force,$P) ...; @{ header = value } }, or $null for none.
+                            $force is $true after a 401 (refresh your token). Cache tokens
+                            in $P (e.g. $P.tok); $P is the profile itself.
+        body                { param($prompt,$system,$opts,$P) ...; <request object> }
+                            Map generic options (temperature, maxTokens...) to the
+                            provider's own names here.
+        text, think, tokIn, tokOut, stop
+                            jsonPath strings into the provider's response (any can be left out)
+        err                 jsonPath string(s) for the error text in a failed response
+        parse               optional { param($raw,$out) ... } for anything a path can't express
+
+    Returns an object with: text, think, tokIn, tokOut, stop, seconds, provider, raw
+    (raw is the full parsed response). Replies that start with <think>...</think> are split
+    into think and text. Requests aren't retried (a long generate could run twice); errors
+    throw like restCall's.
+
+    Every call is logged with the provider, host, characters sent and token counts, but
+    never the prompt or reply text. If site.ps1 defines a global aiRedact function, the
+    prompt and system text pass through it before anything leaves the machine.
+
+    Keep the profile's scriptblocks in your (signed) diamond. Put only data in the config,
+    like the URL ($dyrl_AI) and the kawamori key name.
+
+    ||examples||
+    Bearer token (OpenAI-style chat completions):
+        $P = @{
+            name = 'gateway'; base = $dyrl_AI; path = '/v1/chat/completions'
+            model = 'gpt-x'; key = 'ai-gateway-Ab3dE9xQ2mPz'
+            auth = { param($force,$P) if($force -or -not $P.tok){ $P.tok = kawamori $P.key }; @{ Authorization = "Bearer $($P.tok)" } }
+            body = { param($prompt,$system,$opts,$P)
+                $m = @(); if($system){ $m += @{ role = 'system'; content = $system } }
+                $m += @{ role = 'user'; content = $prompt }
+                @{ model = $P.model; messages = $m; temperature = 0.2 } }
+            text = 'choices.0.message.content'; stop = 'choices.0.finish_reason'
+            tokIn = 'usage.prompt_tokens'; tokOut = 'usage.completion_tokens'; err = 'error.message'
+        }
+        $r = aiAsk -p $P -system 'You are a SOC analyst. Be brief.' -prompt ($findings | ConvertTo-Json -Depth 4)
+        screenResultsForm -t $r.text -h 'AI summary' -f markdown
+
+    Session token (trade a client secret for a short-lived token; refreshed on expiry or 401):
+        auth = { param($force,$P)
+            if($force -or -not $P.tok -or (Get-Date) -ge $P.exp){
+                $id,$sec = (kawamori $P.key) -split ':',2
+                $s = restCall "$($P.base)/api/session" -method POST -body @{ client_id = $id; client_secret = $sec }
+                $P.tok = jsonPath $s 'data.token'; $P.exp = (Get-Date).AddSeconds([int](jsonPath $s 'data.ttl') - 30)
+            }
+            @{ 'X-Session-Token' = $P.tok } }
+
+    See diamonds\OLLAMATEST.ps1 for a complete profile (Ollama, no auth).
+    #>
+    param(
+        [Parameter(Mandatory=$true)][hashtable]$p,
+        [Parameter(Mandatory=$true)][string]$prompt,
+        [string]$system = '',
+        [hashtable]$opts = @{},
+        [int]$timeout = 300
+    )
+    if(Get-Command aiRedact -ErrorAction SilentlyContinue){
+        $prompt = aiRedact $prompt
+        if($system){ $system = aiRedact $system }
+    }
+    $body = & $p.body $prompt $system $opts $p
+    $errp = if($p.err){ @($p.err) }else{ @('error.message','error','message','detail') }
+
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $r = restCall -uri "$($p.base)$($p.path)" -method POST -body $body -auth $p.auth -authCtx $p `
+        -timeout $timeout -retry 0 -errPath $errp
+    $sw.Stop()
+
+    $out = [ordered]@{ text = "$(jsonPath $r $p.text)" }
+    foreach($k in 'think','tokIn','tokOut','stop'){ $out[$k] = jsonPath $r $p[$k] }
+    $out.seconds  = $sw.Elapsed.TotalSeconds
+    $out.provider = $p.name
+    $out.raw      = $r
+
+    ## Models that put their reasoning inline in <think> tags
+    if($out.text -match '(?s)^\s*<think>(.*?)</think>\s*(.*)$'){
+        $out.think = $Matches[1].Trim(); $out.text = $Matches[2]
+    }
+    if($p.parse){ & $p.parse $r $out }
+
+    $hostname = try{ ([Uri]"$($p.base)").Authority }catch{ "$($p.base)" }
+    errLog 'INFO' "aiAsk: $($p.name) @ $hostname" `
+        "sent $($prompt.Length + $system.Length) chars; tokens in/out $($out.tokIn)/$($out.tokOut)"
+    Return [pscustomobject]$out
 }
 
 function getFile($filter='all',$opendir="H:\",[switch]$directory=$false){   #mp
