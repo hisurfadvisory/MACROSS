@@ -904,6 +904,7 @@ function srfStyle_(){
     @{
         bg     = [Drawing.Color]::Black
         fg     = [Drawing.Color]::Gainsboro
+        zoom   = (srfZoomGet_)          ## text size (RichTextBox ZoomFactor), remembered per user
         codeBg = [Drawing.Color]::FromArgb(38,38,38)
         fonts  = @{
             normal     = New-Object Drawing.Font('Segoe UI',10)
@@ -980,6 +981,79 @@ function srfFill_($rtb,[string]$text,[string]$format,$st){
     $rtb.SelectionStart = 0
     $rtb.ScrollToCaret()
     $rtb.ResumeLayout()
+    srfZoomApply_ $rtb $st
+}
+
+## Text size for the screenResultsForm text boxes. The "-" / "+" buttons and Ctrl -/+/0 change
+## the RichTextBox's ZoomFactor (it scales every font in the box, headings and code included).
+## The last size is saved per user in %LOCALAPPDATA%\MACROSS\srf.zoom ($dyrl_TMP is wiped at startup).
+function srfZoomFile_(){ if($env:LOCALAPPDATA){ Join-Path $env:LOCALAPPDATA 'MACROSS\srf.zoom' } }
+function srfZoomGet_(){
+    try{
+        $f = srfZoomFile_
+        if($f -and (Test-Path -LiteralPath $f -PathType Leaf)){
+            $z = [double]"$(Get-Content -LiteralPath $f -First 1)".Trim()
+            if($z -ge 0.5 -and $z -le 4){ Return $z }
+        }
+    }catch{}
+    Return 1.0
+}
+## RichTextBox quirk: re-rendering can drop the zoom while ZoomFactor still reports the old
+## value, and setting the same value again is ignored. Reset to 1 first so it always sticks.
+function srfZoomApply_($rtb,$st){
+    if($rtb -isnot [Windows.Forms.RichTextBox] -or -not $st.zoom){ Return }
+    try{ $rtb.ZoomFactor = 1.0; if($st.zoom -ne 1){ $rtb.ZoomFactor = [single]$st.zoom } }catch{}
+}
+## $step: +0.1 / -0.1, or 0 to reset to 100%
+function srfZoom_($rtb,$st,[double]$step){
+    if($rtb -isnot [Windows.Forms.RichTextBox]){ Return }
+    $cur = try{ [double]$rtb.ZoomFactor }catch{ $st.zoom }       ## includes any Ctrl+wheel zooming
+    $z = if($step -eq 0){ 1.0 }else{ [math]::Round($cur + $step, 1) }
+    $st.zoom = [math]::Max(0.5, [math]::Min(4.0, $z))
+    srfZoomApply_ $rtb $st
+    srfZoomSave_ $st.zoom
+}
+## Write the size for the next window (skipped when unchanged)
+function srfZoomSave_([double]$z){
+    try{
+        $z = [math]::Round([math]::Max(0.5, [math]::Min(4.0, $z)), 2)
+        if($z -eq (srfZoomGet_)){ Return }
+        $f = srfZoomFile_
+        if($f){
+            $d = Split-Path $f
+            if(-not (Test-Path -LiteralPath $d)){ [void](New-Item -ItemType Directory -Path $d -Force) }
+            [IO.File]::WriteAllText($f, "$z")
+        }
+    }catch{}
+}
+## Form closing: save whatever size the box ended at (covers Ctrl + mouse wheel zooming)
+function srfZoomRemember_($rtb){
+    if($rtb -isnot [Windows.Forms.RichTextBox]){ Return }
+    try{ srfZoomSave_ ([double]$rtb.ZoomFactor) }catch{}
+}
+## Form KeyDown helper: Ctrl + / Ctrl - / Ctrl 0 (main keyboard or numpad)
+function srfZoomKey_($rtb,$st,$e){
+    if(-not $e.Control){ Return }
+    $k = "$($e.KeyCode)"
+    if($k -in 'Oemplus','Add'){ srfZoom_ $rtb $st 0.1 }
+    elseif($k -in 'OemMinus','Subtract'){ srfZoom_ $rtb $st -0.1 }
+    elseif($k -in 'D0','NumPad0'){ srfZoom_ $rtb $st 0 }
+    else{ Return }
+    $e.Handled = $true; $e.SuppressKeyPress = $true
+}
+## Add the "-" and "+" buttons to a button bar (FlowDirection RightToLeft, so add "+" first)
+function srfZoomButtons_($bar,$rtb,$st){
+    $tip = New-Object Windows.Forms.ToolTip
+    foreach($b in @(@('+',0.1,'Larger text (Ctrl +; Ctrl 0 resets)'),@('-',-0.1,'Smaller text (Ctrl -; Ctrl 0 resets)'))){
+        $btn = New-Object Windows.Forms.Button
+        $btn.Text = $b[0]; $btn.Tag = $b[1]; $btn.AutoSize = $true; $btn.Height = 28
+        $btn.MinimumSize = New-Object Drawing.Size(36,28)
+        $btn.Font = New-Object Drawing.Font('Segoe UI',10,[Drawing.FontStyle]::Bold)
+        $btn.ForeColor = [Drawing.Color]::Yellow; $btn.BackColor = [Drawing.Color]::MidnightBlue; $btn.FlatStyle = 'Flat'
+        $btn.Add_Click({ param($s,$a) srfZoom_ $rtb $st ([double]$s.Tag) }.GetNewClosure())
+        $tip.SetToolTip($btn,$b[2])
+        $bar.Controls.Add($btn)
+    }
 }
 
 
@@ -1046,9 +1120,10 @@ function srfChats_([string]$root,[string]$title){
     $form.StartPosition = 'CenterScreen'
     $form.BackColor = $st.bg; $form.ForeColor = $st.fg
     $form.TopMost = $true; $form.KeyPreview = $true
-    $form.Add_KeyDown({ if($_.KeyCode -eq 'Escape'){ $form.Close() } })
+    $form.Add_KeyDown({ if($_.KeyCode -eq 'Escape'){ $form.Close() }else{ srfZoomKey_ $rtb $st $_ } })
+    $form.Add_FormClosing({ srfZoomRemember_ $rtb })
 
-    $split = New-Object Windows.Forms.SplitContainer
+    $split =New-Object Windows.Forms.SplitContainer
     $split.Dock = 'Fill'; $split.SplitterDistance = 380; $split.BackColor = [Drawing.Color]::DimGray
     $split.Panel1.BackColor = $st.bg; $split.Panel2.BackColor = $st.bg
 
@@ -1129,6 +1204,7 @@ function srfChats_([string]$root,[string]$title){
         $form.Text = "$title ($($state.all.Count))"
         fillList_
     })
+    srfZoomButtons_ $bar $rtb $st
 
     $form.Controls.Add($split)
     $form.Controls.Add($bar)
@@ -1273,7 +1349,10 @@ function screenResultsForm(){   #mp
         monospace font, for already-aligned CLI output).
 
     Buttons: "Copy text" copies the original text; "Save image" writes the image on
-    the current tab to $dyrl_OUTFILES as a .png.
+    the current tab to $dyrl_OUTFILES as a .png; "-" and "+" make the text smaller or
+    larger (also Ctrl - / Ctrl + / Ctrl 0 to reset, or Ctrl + mouse wheel). The last
+    size is remembered per user (%LOCALAPPDATA%\MACROSS\srf.zoom), so the next window
+    opens at that size.
 
     SAVED CHATS (-chats): opens a browser of every .chat file under $dyrl_OUTFILES
     (including subfolders; use -r for another folder), newest first, with a filter
@@ -1383,7 +1462,8 @@ function screenResultsForm(){   #mp
     $form.ForeColor = $fg
     $form.TopMost = $true
     $form.KeyPreview = $true
-    $form.Add_KeyDown({ if($_.KeyCode -eq 'Escape'){ $form.Close() } })
+    $form.Add_KeyDown({ if($_.KeyCode -eq 'Escape'){ $form.Close() }else{ srfZoomKey_ $rtb $st $_ } })
+    $form.Add_FormClosing({ srfZoomRemember_ $rtb })
 
     $rtb = $null
     if($text){
@@ -1438,6 +1518,7 @@ function screenResultsForm(){   #mp
     if($text){
         $copy = button_ 'Copy text'
         $copy.Add_Click({ [Windows.Forms.Clipboard]::SetText($text); $copy.Text = 'Copied' })
+        srfZoomButtons_ $bar $rtb $st
     }
     if($pics.Count){
         $save = button_ 'Save image'
