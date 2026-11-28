@@ -162,6 +162,11 @@ from datetime import datetime as dt
 from os import chdir,path,getenv,environ,system,popen,remove,makedirs
 from json import dumps,load,loads
 from time import sleep as ts
+from time import monotonic as _mono
+import ssl as _ssl
+import urllib.request as _ureq
+import urllib.error as _uerr
+from urllib.parse import urlsplit as _usplit
 from math import ceil
 from random import randint
 import base64 as b64
@@ -733,6 +738,209 @@ def kawamori(cid: str, own: bool = False, ask: str = None, replace: bool = False
     if not MACROOT:
         return None
     return _kawamoriShared(cid)
+
+
+################################################################
+## REST + AI helpers: python mirror of restCall, jsonPath and aiAsk in utility.ps1.
+## restCall knows HOW to talk HTTP; a provider "profile" (a dict kept in the diamond)
+## knows WHO it's talking to. Standard library only (urllib); on Windows, ssl uses the
+## Windows trust store, so a private CA installed there works like it does in powershell.
+################################################################
+class RestError(Exception):
+    """ Raised by restCall. .status is the HTTP code (0 = no response). """
+    def __init__(self,msg,status=0):
+        super().__init__(msg)
+        self.status = status
+
+
+def jsonPath(obj,p:str) -> any:
+    """ Get a value out of parsed JSON with a dotted path. Numeric parts index
+ lists. Returns None if any part is missing.
+
+ USAGE:
+
+    jsonPath(r,"choices.0.message.content")
+
+    """
+    if not p:
+        return None
+    for part in str(p).split("."):
+        if obj is None:
+            return None
+        if part.isdigit():
+            if isinstance(obj,(list,tuple)):
+                i = int(part)
+                obj = obj[i] if i < len(obj) else None
+            else:
+                obj = obj if int(part) == 0 else None   ## same as powershell's @($obj)[0]
+        elif isinstance(obj,dict):
+            obj = obj.get(part)
+        else:
+            return None
+    return obj
+
+
+def restCall(uri:str,method:str="GET",body:any=None,headers:dict=None,auth=None,authCtx:any=None,
+             timeout:int=30,retry:int=2,errPath=("error.message","error","message","detail"),
+             raw:bool=False) -> any:
+    """ Send a REST request and get the parsed JSON back (the text with raw=True).
+ Same behavior as MACROSS's powershell restCall: UTF-8 bodies, retries with
+ backoff on 429/5xx/no response (honoring Retry-After), and one 401 retry
+ after asking auth for a fresh token.
+
+ body can be a dict/list (sent as JSON) or a string that's already JSON.
+ auth is a function auth(force,authCtx) that returns a dict of headers; force is
+ True after a 401. errPath lists jsonPath strings for the error text in a failed
+ response. Failures raise RestError (.status = HTTP code, 0 = no response) and
+ are logged as METHOD + scheme://host/path only (never headers, bodies or query
+ strings). retry also applies to timeouts, so send retry=0 for long calls.
+
+ USAGE:
+
+    tags = restCall("http://10.0.0.5:11434/api/tags")
+
+    V = {"key": "virustotal-Ab3dE9xQ2mPz"}
+    def vtAuth(force,c):
+        if force or not c.get("tok"):
+            c["tok"] = kawamori(c["key"])
+        return {"x-apikey": c["tok"]}
+    r = restCall(f"https://www.virustotal.com/api/v3/files/{h}",auth=vtAuth,authCtx=V)
+
+    try:
+        r = restCall(uri,"POST",{"q": PROTOCULTURE})
+    except RestError as e:
+        if e.status == 404: ...
+
+    """
+    if isinstance(errPath,str):
+        errPath = [errPath]
+    u = _usplit(uri)
+    where = f"{method.upper()} {u.scheme}://{u.netloc}{u.path}"     ## no query string: it can hold keys
+    data = None
+    if body is not None:
+        data = (body if isinstance(body,str) else dumps(body)).encode("utf-8")
+    ctx = _ssl.create_default_context()
+
+    force = False; reauthed = False; tries = 0
+    while True:
+        h = dict(headers or {})
+        if auth:
+            a = auth(force,authCtx)
+            if a:
+                h.update(a)
+        force = False
+        if data is not None:
+            h["Content-Type"] = "application/json; charset=utf-8"
+        req = _ureq.Request(uri,data=data,headers=h,method=method.upper())
+
+        code = 0; msg = ""; ra = None; txt = None
+        try:
+            with _ureq.urlopen(req,timeout=timeout,context=ctx) as r:
+                txt = r.read().decode("utf-8",errors="replace")
+        except _uerr.HTTPError as e:
+            code = e.code
+            ra = e.headers.get("Retry-After") if e.headers else None
+            try:
+                msg = e.read().decode("utf-8",errors="replace")
+            except Exception:
+                msg = ""
+            try:
+                ej = loads(msg)
+                for ep in errPath:
+                    v = jsonPath(ej,ep)
+                    if isinstance(v,str) and v:
+                        msg = v
+                        break
+            except Exception:
+                pass
+            if not msg:
+                msg = str(e.reason)
+        except Exception as e:                  ## URLError, timeout, refused connection
+            msg = str(getattr(e,"reason",e))
+
+        if txt is not None:
+            if raw or not txt.strip():
+                return txt
+            return loads(txt)
+
+        ## 401: let auth refresh its token once
+        if code == 401 and auth and not reauthed:
+            reauthed = True; force = True
+            continue
+
+        ## 429 / 5xx / no response: back off and retry
+        if (code == 0 or code == 429 or code >= 500) and tries < retry:
+            tries += 1
+            wait = min(30,2 ** tries)
+            if ra and match(r"^\d+(\.\d+)?$",str(ra).strip()):
+                wait = min(60,float(ra))
+            ts(wait)
+            continue
+
+        c = str(code) if code else "no response"
+        errLog("WARN",f"restCall: {where} -> {c}",msg)
+        raise RestError(f"{where} -> {c}: {msg}",code)
+
+
+def aiAsk(p:dict,prompt:str,system:str="",opts:dict=None,timeout:int=300) -> dict:
+    """ Send one prompt to an AI provider through a provider profile, and get back
+ the same result no matter which provider answered. Python mirror of MACROSS's
+ powershell aiAsk (see "macrossHelp aiAsk" for the profile keys). Here the
+ profile is a dict, and auth/body/parse are functions:
+
+    auth(force,P) -> dict of headers      (or None for no auth)
+    body(prompt,system,opts,P) -> request object
+    parse(raw,out)                        (optional)
+
+ Returns a dict: text, think, tokIn, tokOut, stop, seconds, provider, raw.
+ Requests aren't retried. Every call is logged (provider, host, characters sent,
+ tokens), never the prompt or reply. NOTE: site.ps1's aiRedact hook only applies
+ to the powershell aiAsk.
+
+ USAGE:
+
+    P = {
+        "name": "gateway", "base": "https://ai.corp.example", "path": "/v1/chat/completions",
+        "model": "gpt-x", "key": "ai-gateway-Ab3dE9xQ2mPz",
+        "auth": lambda force,P: {"Authorization": f"Bearer {kawamori(P['key'])}"},
+        "body": lambda prompt,system,opts,P: {"model": P["model"], "messages":
+                ([{"role":"system","content":system}] if system else []) +
+                [{"role":"user","content":prompt}]},
+        "text": "choices.0.message.content", "tokIn": "usage.prompt_tokens",
+        "tokOut": "usage.completion_tokens", "stop": "choices.0.finish_reason",
+        "err": "error.message"
+    }
+    r = aiAsk(P,"Summarize these findings: ...",system="You are a SOC analyst.")
+    screenResultsForm(r["text"],header="AI summary")
+
+    """
+    opts = opts or {}
+    body = p["body"](prompt,system,opts,p)
+    errp = p.get("err") or ("error.message","error","message","detail")
+
+    t0 = _mono()
+    r = restCall(f"{p['base']}{p.get('path','')}","POST",body,auth=p.get("auth"),authCtx=p,
+                 timeout=timeout,retry=0,errPath=errp)
+    secs = _mono() - t0
+
+    t = jsonPath(r,p.get("text"))
+    out = {"text": "" if t is None else str(t)}
+    for k in ("think","tokIn","tokOut","stop"):
+        out[k] = jsonPath(r,p.get(k))
+    out["seconds"] = secs
+    out["provider"] = p.get("name")
+    out["raw"] = r
+
+    ## Models that put their reasoning inline in <think> tags
+    m = match(r"(?s)^\s*<think>(.*?)</think>\s*(.*)$",out["text"])
+    if m:
+        out["think"] = m.group(1).strip(); out["text"] = m.group(2)
+    if p.get("parse"):
+        p["parse"](r,out)
+
+    errLog("INFO",f"aiAsk: {p.get('name')} @ {_usplit(str(p['base'])).netloc}",
+           f"sent {len(prompt) + len(system or '')} chars; tokens in/out {out['tokIn']}/{out['tokOut']}")
+    return out
 
 
 def psc(cc=None,cr=None) -> any:
