@@ -141,6 +141,7 @@ function wizard([switch]$tiers,[string]$adminpw){
             'c'=@('Debugging restricted','ICAgUkVTVFJJQ1QgQ09NTUFORFM6IEFsbCB1c2VycyBoYXZlIGFjY2VzcyB0byB0aGUgZGVidWdnZXIgKHNvIAogICB0aGF0IGFueW9uZSBjYW4gd3JpdGUgYXV0b21hdGlvbnMgdGhhdCB0aGV5IGNhbiB0ZXN0IGFuZCBhZGQgdG8gCiAgIFNLWU5FVCkuIFRoZSBkZWZhdWx0IHdpbGwgcmVxdWlyZSB0aGUgYWRtaW4gcGFzc3dvcmQgdG8gdXNlCiAgIGNlcnRhaW4gY29tbWFuZHMgJiBmdW5jdGlvbi4gVW5jaGVjayB0byBkaXNhYmxlIHJlc3RyaWN0aW9uLg==');
             'd'=@('Content path','ICAgQ09OVEVOVCBQQVRIOiBZb3UgY2FuIHNwZWNpZnkgYSBzaGFyZS9zZXJ2ZXIgd2hlcmUgY29udGVudCANCiAgIG9yIGVucmljaG1lbnQgZmlsZXMgKGpzb24sIHhtbCwgY3N2LCBldGMuKSBjYW4gYmUgcmVndWxhcmx5IA0KICAgYWNjZXNzZWQgYnkgU0tZTkVUIGh1bnRlciBzY3JpcHRzLiBUaGUgZGVmYXVsdCBpcyBTS1lORVQncw0KICAgbG9jYWwgcmVzb3VyY2VzIGZvbGRlci4=');
             'e'=@('Logs folder','ICAgU0tZTkVUIExPR1M6IEVudGVyIGEgbG9jYXRpb24gZm9yIFNLWU5FVCB0byB3cml0ZSBsb2dzIHRvLiAKICAgVGhlIGRlZmF1bHQgbG9jYXRpb24gaXMgaW4gU0tZTkVUJ3MgbG9jYWwgcmVzb3VyY2VzIGZvbGRlci4KICAgRW50ZXIgIm5vbmUiIHRvIGRpc2FibGUgbG9nZ2luZy4=');
+            'g'=@('Strict python','ICAgU1RSSUNUIFBZVEhPTiBDSEVDS1M6IFVuYXBwcm92ZWQgcHl0aG9uIGRpYW1vbmRzIHRoYXQgY2FuIHJlYWNoIHByb3RlY3RlZAogICBmdW5jdGlvbnMgKGthd2Ftb3JpIGtleXMsIHJ1bm5pbmcgY29tbWFuZHMpIGFyZSByZWZ1c2VkLiBVbmNoZWNrIG9uIGEgc2luZ2xlLXVzZXIKICAgb3IgaG9tZSBuZXR3b3JrIHRvIG9ubHkgbG9nIHRoZW0gaW5zdGVhZC4=');
             'f'=@('Log server','ICAgU0VJTS9Mb2cgc2VydmVyOiBFbnRlciBhIDxob3N0bmFtZXxpcD46cG9ydCB2YWx1ZSB0byBlbmFibGUKICAgc2VuZGluZyBNQUNST1NTIGxvZ3MgdG8geW91ciBsb2cgY29sbGVjdG9yLiBJZiB5b3Ugc2V0ICJMb2dzCiAgIEZvbGRlciIgdG8gIm5vbmUiLCB0aGlzIHdpbGwgYmUgaWdub3JlZC4=');
         }
         $required.keys | Sort | %{
@@ -256,6 +257,7 @@ function wizard([switch]$tiers,[string]$adminpw){
         $cfgfields = mkList
         $location = 105
         $defaults = @{
+            'g'='keep';
             'f'='none';
             'e'="$dyrl_RESOURCES\logs";
             'd'="$dyrl_RESOURCES";
@@ -274,8 +276,9 @@ function wizard([switch]$tiers,[string]$adminpw){
             $label.Text = $required.$_[0]
             [void]$line.add($label)
 
-            if($_ -eq 'c'){
-                gerwalk -h 52657374726963742066756C6C20646562756767696E672061636365737320776974682061646D696E2070617373776F7264
+            if($_ -in @('c','g')){
+                if($_ -eq 'c'){ gerwalk -h 52657374726963742066756C6C20646562756767696E672061636365737320776974682061646D696E2070617373776F7264 }
+                else{ $Global:dyrl_PT = 'Refuse unapproved python diamonds that can reach protected functions' }
                 $checkm = New-Object System.Windows.Forms.Checkbox
                 $checkm.Location = New-Object System.Drawing.Size(200,$location)
                 $checkm.Size = New-Object System.Drawing.Size(530,25)
@@ -397,6 +400,7 @@ function wizard([switch]$tiers,[string]$adminpw){
             $list.Add('bl0',$bl0)
             $list.Add('dbg',$dbg)
             $list.Add('fwd',$fwdv)
+            $list.Add('str',$(if($cfgfields[6][1].Checked){ '1' }else{ '0' }))     ## strict python checks
             $list.Add('tpw',$tp1.Text)
         }
         $cfgwiz.Close()
@@ -568,7 +572,8 @@ function runStart($update=0,$micro=@('Ymww','ZGkx','ZGky','dWFj'),$static){
             'con'='Content files (enter a custom location or "keep" to set the default)';
             'dbg'='Debugging is restricted ("keep" to restrict or "none" to disable)';
             'log'='Path to logs (enter custom path, "keep" for default or "none" to disable)';
-            'fwd'='SIEM/log server for forwarded logs (<hostname|ip>:port, or "none" to disable)'
+            'fwd'='SIEM/log server for forwarded logs (<hostname|ip>:port, or "none" to disable)';
+            'str'='Strict python checks ("1" refuses unapproved python that can reach protected functions, "0" only logs it)'
         }
         $ulabels = @{
             'r'='users';
@@ -690,7 +695,8 @@ function runStart($update=0,$micro=@('Ymww','ZGkx','ZGky','dWFj'),$static){
             'con',
             'dbg',
             'log',
-            'fwd'
+            'fwd',
+            'str'
             ) | %{ $required.add($_,$(gerwalk -e $wiz.$_)) }
 
         ## Approved diamond scripts: every diamond already in the diamonds folder ("none" if it's
@@ -910,7 +916,12 @@ function runModify([switch]$resistance,$actual){
 
 ## Config keys the Settings tab never shows: reserved values, user access, the team key, and
 ## the approvals (their own tab). dbg/bl0 are shown as the debug checkbox.
-function confFormSkip_(){ @('di1','di2','uac','bl0','dbg','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tpk','tsk','apr','dap') }
+## Strict python checks on? (config key 'str': '1' or '0'; configs from before it existed are strict)
+function confStrict_($h=$dyrl_CONF){
+    if(-not $h -or -not $h['str']){ Return $true }
+    try{ gerwalk $h['str']; Return ("$dyrl_PT".Trim() -ne '0') }catch{ Return $true }
+}
+function confFormSkip_(){ @('di1','di2','uac','bl0','dbg','str','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tpk','tsk','apr','dap') }
 
 function confForm_([string]$adminpw,[ValidateSet('settings','diamonds')][string]$tab='settings'){
     if(-not $adminpw){ $adminpw = xEntry }
@@ -926,11 +937,12 @@ function confForm_([string]$adminpw,[ValidateSet('settings','diamonds')][string]
         try{ gerwalk $h[$k]; $cur[$k] = "$dyrl_PT" }catch{ $cur[$k] = '' }
     }
     $dbg = $(try{ gerwalk $h['dbg']; "$dyrl_PT" -eq '1' }catch{ $false })
+    $strict = confStrict_ $h
     $old = aprParse_ (aprText_ $h)
     w ' Checking the diamonds folder...' g
     $rows = @(aprScan_ $old)
 
-    $r = @(confFormUi_ $cur $dbg $rows $old $tab) | ?{ $_ -is [hashtable] } | Select -Last 1   ## (ignore any stray output)
+    $r = @(confFormUi_ $cur $dbg $rows $old $tab $strict) | ?{ $_ -is [hashtable] } | Select -Last 1   ## (ignore any stray output)
     if($null -eq $r){ w ' Nothing was changed.' y; Return }
 
     foreach($k in @($r.set.Keys)){ $h[$k] = gerwalk -e "$($r.set[$k])" }
@@ -969,7 +981,7 @@ function confForm_([string]$adminpw,[ValidateSet('settings','diamonds')][string]
 ## restriction on/off, $rows = aprScan_ rows, $old = current NAME -> SHA256 approvals.
 ## Returns @{ set = changed settings (plaintext); apr = new approvals; summary = list } or $null
 ## if cancelled. Nothing is saved here.
-function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings'){
+function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$strict=$true){
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -1084,6 +1096,17 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings'){
     $pnl.Controls.Add($cb)
     [void](& $mkLabel $pnl 'Debugging (dbg)' 6 ($sy.y + 3) 175 20)
     [void]$fields.Add(@{ key = 'dbg'; kind = 'check'; box = $cb })
+    $sy.y += 32
+    $cs = New-Object System.Windows.Forms.CheckBox
+    $cs.Location = New-Object System.Drawing.Point(185,$sy.y)
+    $cs.Size = New-Object System.Drawing.Size(560,24)
+    $cs.ForeColor = 'YELLOW'
+    $cs.Text = 'Refuse unapproved python diamonds that can reach protected functions'
+    $cs.Checked = $strict
+    $pnl.Controls.Add($cs)
+    [void](& $mkLabel $pnl 'Strict python (str)' 6 ($sy.y + 3) 175 20)
+    [void](& $mkLabel $pnl 'Uncheck on a single-user/home network to only log them' 755 ($sy.y + 4) 480 18 'SILVER' $small)
+    [void]$fields.Add(@{ key = 'str'; kind = 'check'; box = $cs })
     $sy.y += 36
     foreach($k in @($cur.Keys)){ if($k -notIn $main){ [void](& $addRow $k 'text') } }
 
@@ -1097,7 +1120,8 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings'){
 
     ##############  Diamond scripts tab  ##############
     [void](& $mkLabel $tDia ("Check 'Approve' to allow a script; its approved hash must match the file. Unapproved python that can reach protected`n" +
-        "functions (Protected = yes, shown in red) is refused at launch; other unapproved scripts run, but are logged.`n" +
+        $(if($strict){ "functions (Protected = yes, shown in red) is refused at launch; other unapproved scripts run, but are logged.`n" }
+          else{ "functions (Protected = yes) would be refused in strict mode, which is OFF (Settings tab): they run, but are logged.`n" }) +
         'Review the code before approving it ("View code"). Approval changes apply as soon as you SAVE.') 6 6 1270 46 'YELLOW' ([System.Drawing.Font]::new('Consolas',9)))
 
     $g = New-Object System.Windows.Forms.DataGridView
@@ -1141,7 +1165,7 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings'){
         $ok = [bool]$row.Cells['ok'].Value
         $a = "$($row.Cells['apr'].Value)".Trim()
         $c = "$($row.Cells['cur'].Value)"
-        $blocked = "$($row.Cells['lang'].Value)" -eq 'python' -and "$($row.Cells['prot'].Value)" -eq 'yes'
+        $blocked = $strict -and "$($row.Cells['lang'].Value)" -eq 'python' -and "$($row.Cells['prot'].Value)" -eq 'yes'
         if($row.Tag){
             if(-not $c){ $s = 'unreadable'; $fc = 'ORANGE' }
             elseif($ok -and $a -eq $c){ $s = 'approved'; $fc = 'LIGHTGREEN'; $blocked = $false }
@@ -1247,6 +1271,13 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings'){
         ## Settings
         $set = @{}
         foreach($fd in $fields){
+            if($fd.kind -eq 'check' -and $fd.key -eq 'str'){
+                if($fd.box.Checked -ne $strict){
+                    $set['str'] = $(if($fd.box.Checked){ '1' }else{ '0' })
+                    [void]$sum.Add("strict python checks $(if($fd.box.Checked){ 'on' }else{ 'off' })")
+                }
+                Continue
+            }
             if($fd.kind -eq 'check'){
                 if($fd.box.Checked -ne $dbg){
                     $d = if($fd.box.Checked){ returnDefault dbg }else{ returnDefault -b }
@@ -1705,7 +1736,7 @@ function confOverrides_([hashtable]$h){
     try{
         $o = Get-Content -Raw $p.overrides | ConvertFrom-Json
         foreach($pr in $o.PSObject.Properties){
-            if($pr.Name -in @('di1','di2','uac','bl0','dbg','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tpk','tsk','apr')){ Continue }
+            if($pr.Name -in @('di1','di2','uac','bl0','dbg','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tpk','tsk','apr','str')){ Continue }
             $h[$pr.Name] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($pr.Value)"))
         }
     }
