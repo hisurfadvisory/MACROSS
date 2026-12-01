@@ -38,12 +38,12 @@
 
     At first run, you are prompted to create a password, and enter values that will be used
     in MACROSS' default configuration, notably:
-        -the location of a master MACROSS repository, if you want to use one to automatically
-            push updates to users; the default behavior assumes MACROSS will only have a
-            single user, so a repo is unnecessary.
+        -the path to an alternate python executable, if applicable; MACROSS can use both the typical
+            install with powershell's "py" alias, along with one other version (for example, if you
+            run a portable python environment)
         -the location of a content folder, if you want to use one external to MACROSS for
             storing non-executable files that may be needed for your diamonds (default is the local
-            \corefuncs\resources folder, but you can specify a share or web server instead)
+            \corefuncs\resources folder, but you can specify a network share instead)
         -lists of usernames or group-policy names, used for basic access-control. MACROSS allows
             using 3 levels of access: tier1, tier2, and tier3, and can specify usernames for both
             user-level and admin-level accounts. This can be used to determine which users will
@@ -188,8 +188,6 @@
                     %localappdata%\Temp\MACROSS (MACROSS empties this folder at startup & exit)
                 $dyrl_LATTS is a hashtable containing all of the diamonds and their [macross]
                     properties
-                $dyrl_REPO is the URL to your github/gitlab/whatever code repository, if you
-                    configured one at setup
                 $dyrl_AI is the URL to your AI service's API, if you configured it at setup;
                     Add your AI harness to MACROSS and use this variable to reference the API.
                     The kawamori function can help you store any related information that may
@@ -222,7 +220,7 @@
                     data sets. Writes outputs in a structured list format instead of a table.
                 -screenResultsForm: yet another output option, intended for displaying outputs
                     from an AI response that may not show correctly on command line.
-                -sheetz: writes outputs to a formatted Excel document. Allows colorizing
+                -sheetz: writes outputs to a formatted Excel (or LibreOffice Calc) .xlsx document. Allows colorizing
                     cells and text, and writing to multiple sheets within a document
                 -kawamori: a keygen that can store data needed by diamonds in a
                     protected format
@@ -232,7 +230,7 @@
                     (requires configuring a logging location at setup); can also forward
                     logs to a log server.
                 -decodePdf: extracts plaintext from a PDF document
-                -decodeDoc: extracts plaintext & macros from MS Office documents
+                -decodeDoc: extracts plaintext, macros & images from MS Office and LibreOffice documents
                 -getFile: opens an explorer dialog for users to select a file or folder
                 -getBlox: opens an input box for users to paste large blocks of text for
                     processing
@@ -279,7 +277,7 @@ $ncores = [ordered]@{
     'display.ps1'='display functions loaded...';
     'utility.ps1'='utilities loaded...';
     'validation.ps1'='validation functions loaded...';
-    'kawamoring.ps1'='key protection loaded...';
+    'kawamoriNG.ps1'='key protection loaded...';
     'configurations.ps1'='configurations set...'
 }
 Foreach( $cf in $ncores.keys ){
@@ -342,8 +340,7 @@ lockin -n dyrl_PYLIB -v "$dyrl_MACROSS\corefuncs\pycross"           ## The macro
 lockIn -n dyrl_PG -v @("$dyrl_PYLIB","$dyrl_PYLIB\gbio")            ## gbio holds the .vf1 files powershell & python share
 lockIn -n dyrl_PLUGINS -v "$dyrl_MACROSS\corefuncs\plugins"         ## Additional custom modules/functions go in $dyrl_PLUGINS
 lockIn -n dyrl_RESOURCES -v "$dyrl_MACROSS\corefuncs\resources"     ## Any common csv/json/whatever files your diamonds might need go in $dyrl_RESOURCES
-lockIn -n dyrl_CONFIG -v @("$dyrl_MACROSS\corefuncs\macross.conf",  ## Templates & configs
-    "macross.template")
+lockIn -n dyrl_CONFIG -v @("$dyrl_MACROSS\corefuncs\macross.conf")   ## Local config (see confPaths_)
 
 ## Optional per-deployment settings (central config path, tier groups, admin signing key).
 ## Sign this file along with the rest of MACROSS; see corefuncs\site.ps1.example.
@@ -391,14 +388,14 @@ cleanGBIO
 
 ## Verify any desired programs are installed: add program names and a descriptive
 ## variable name for it in the installed_programs.json file ($dyrl_CONTENT, or
-## corefuncs\resources if the central share doesn't have one). Currently I set it
-## looking for Excel because the sheetz function requires it; and Wireshark because
-## it's awesome.
+## corefuncs\resources if the central share doesn't have one).
 $plist = @("$dyrl_CONTENT\installed_programs.json","$dyrl_RESOURCES\installed_programs.json") |
     ?{ $_ -and (Test-Path $_) } | Select -First 1
 if($plist){
     $proglist = @{}
     (Get-Content -Raw $plist | ConvertFrom-Json).PSObject.Properties | %{ $proglist[$_.Name] = $_.Value }
+    ## Installed programs' display names (key names are often GUIDs), plus registered
+    ## executables (App Paths: e.g. excel.exe exists for every Office edition)
     $all = @(
         Get-ItemProperty -ErrorAction SilentlyContinue -Path @(
             'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -408,6 +405,7 @@ if($plist){
             'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths',
             'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths') | %{ $_.PSChildName }
     ) -join "`n"
+    ## Plain case-insensitive text match (names like "Notepad++" are not treated as regex)
     foreach($prog in $proglist.Keys){
         if($all.IndexOf($prog,[StringComparison]::OrdinalIgnoreCase) -ge 0){ lockIn -n $proglist[$prog] -v $true }
     }
@@ -432,7 +430,7 @@ while( $true ){
         $Global:dyrl_MPAGE = 0
 
         splashBanner                ## write the MACROSS banner
-        diamondSelect                ## load the menu with available tools for user to select
+        diamondSelect               ## load the menu with available tools for user to select
     }
     catch{
         ## Anything that escapes a diamond or menu option lands here instead of ending the
