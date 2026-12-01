@@ -170,6 +170,7 @@ from urllib.parse import urlsplit as _usplit
 from math import ceil
 from random import randint
 import base64 as b64
+from hashlib import sha256 as _sha256
 import textwrap
 import socket
 import tempfile
@@ -195,7 +196,7 @@ except:
 class macross:
     """ Create attribute properties for tracking and launching MACROSS diamonds.
     """
-    def __init__(self,n,ac,p,vt,l,au,e,r,v,f):
+    def __init__(self,n,ac,p,vt,l,au,e,r,v,f,s="",pr=0):
         self.name = n               ## The filename minus extension, used as the script's ID in MACROSS
         self.access = ac            ## tier 1, 2, 3 or "common" for all tiers
         self.priv = p               ## admin or user
@@ -209,6 +210,11 @@ class macross:
         except:
             self.ver = float('.'.join(v.split('.')[:2]))
         self.fname = f              ## The filename including the extension
+        self.sig = s                ## The script's SHA256 (when the menu loaded)
+        try:
+            self.protect = int(pr)  ## 1 if the script can reach protected functions (see pyscan)
+        except (TypeError,ValueError):
+            self.protect = 1
 
     def __str__(self):
         atts: dict = {
@@ -221,7 +227,9 @@ class macross:
             "Max Args":self.evalmax,
             "Response":self.rtype,
             "Version":self.ver,
-            "Fullname":self.fname
+            "Fullname":self.fname,
+            "SHA256":self.sig,
+            "Protected":bool(self.protect)
         }
         attrs: list = []
         labels: int = len(max(atts.keys(),key=len))
@@ -240,7 +248,9 @@ class macross:
             f"evalmax={self.evalmax}",
             f"rtype={self.rtype}",
             f"ver={self.ver}",
-            f"fname={self.fname}"
+            f"fname={self.fname}",
+            f"sig={self.sig}",
+            f"protect={self.protect}"
         ]
         return f"macross({', '.join(return_string)})"
 
@@ -367,7 +377,9 @@ if GBIO:
                 e=V.get("evalmax",0) or 0,
                 r=str(V.get("rtype","")),
                 v=str(V.get("ver","0")),
-                f=str(V.get("fname","")))
+                f=str(V.get("fname","")),
+                s=str(V.get("sig") or ""),
+                pr=V.get("protect",0))
         del pa,attfile
 
 
@@ -578,7 +590,8 @@ def errLog(*fields):
     """
 
     ## Default path to MACROSS logs must be configured in setup
-    if LOGS == 'none' or not ispath(LOGS):
+    ## (LOGS is False outside MACROSS, and path.exists(False) checks file descriptor 0)
+    if not isinstance(LOGS,str) or LOGS == 'none' or not ispath(LOGS):
         return
 
     cd = cdate(d="-")
@@ -645,6 +658,63 @@ def rgx(pattern,string,replace=None,exact=False) -> str:
             return r
 
 
+## Console snapshot/restore. On legacy conhost (Win10, Server 2016/2019) the console font has
+## switched from Consolas to a raster font during kawamori calls, and the cause isn't confirmed
+## (it isn't the [Console]::OutputEncoding change removed 2026-11-24). Calls that could touch the
+## shared console put back its code pages and font if they changed, and log what changed and
+## where, so the cause can be found.
+class _CFI(ctypes.Structure):
+    _fields_ = [("cbSize",wintypes.ULONG),("nFont",wintypes.DWORD),("X",wintypes.SHORT),("Y",wintypes.SHORT),
+                ("FontFamily",wintypes.UINT),("FontWeight",wintypes.UINT),("FaceName",wintypes.WCHAR * 32)]
+
+try:
+    _K32 = ctypes.WinDLL("kernel32",use_last_error=True)
+    _K32.GetStdHandle.restype = wintypes.HANDLE
+    _K32.GetStdHandle.argtypes = [wintypes.DWORD]
+    _K32.GetCurrentConsoleFontEx.argtypes = [wintypes.HANDLE,wintypes.BOOL,ctypes.POINTER(_CFI)]
+    _K32.SetCurrentConsoleFontEx.argtypes = [wintypes.HANDLE,wintypes.BOOL,ctypes.POINTER(_CFI)]
+except (AttributeError,OSError):
+    _K32 = None
+
+
+def _conState():
+    """ (output code page, input code page, font) of this process' console, or None """
+    if not _K32:
+        return None
+    try:
+        f = _CFI()
+        f.cbSize = ctypes.sizeof(_CFI)
+        if not _K32.GetCurrentConsoleFontEx(_K32.GetStdHandle(wintypes.DWORD(-11 & 0xFFFFFFFF)),False,ctypes.byref(f)):
+            return None
+        return (_K32.GetConsoleOutputCP(),_K32.GetConsoleCP(),f)
+    except (OSError,ValueError):
+        return None
+
+
+def _conRestore(before,where: str) -> None:
+    """ Put the console back as it was in 'before' (from _conState) if it changed, and log it """
+    after = _conState()
+    if not before or not after:
+        return
+    key = lambda c: (c[0],c[1],c[2].FaceName,c[2].Y,c[2].FontFamily)
+    if key(after) == key(before):
+        return
+    desc = lambda c: f"code page {c[0]}/{c[1]}, font '{c[2].FaceName}' {c[2].Y}"
+    try:
+        if after[0] != before[0]:
+            _K32.SetConsoleOutputCP(before[0])
+        if after[1] != before[1]:
+            _K32.SetConsoleCP(before[1])
+        f = before[2]
+        f.cbSize = ctypes.sizeof(_CFI)
+        _K32.SetCurrentConsoleFontEx(_K32.GetStdHandle(wintypes.DWORD(-11 & 0xFFFFFFFF)),False,ctypes.byref(f))
+        ok = key(_conState() or after) == key(before)
+    except (OSError,ValueError):
+        ok = False
+    errLog("WARN","MACROSS.console",f"Console changed during {where}: {desc(before)} -> {desc(after)}; "
+           + ("restored" if ok else "could NOT be restored"))
+
+
 def _psq(s) -> str:
     """ Quote a value for a powershell single-quoted string """
     return "'" + str(s if s else "").replace("'","''") + "'"
@@ -666,6 +736,7 @@ def _kawaPS(args: str, stdin: str = None):
     cmd = setup + (f"$v = kawamori {args} -kshare {_psq(CONTENT)} -klocal {_psq(RESOURCES)} "
                    f"-klog {_psq(LOGS)}; $b = [Text.Encoding]::UTF8.GetBytes([string]$v); "
                    "$o = [Console]::OpenStandardOutput(); $o.Write($b,0,$b.Length); $o.Flush()")
+    con = _conState()
     try:
         r = run([exe,"-NoProfile","-NonInteractive","-Command",cmd],
                 input=stdin,stdin=(DEVNULL if stdin is None else None),
@@ -674,6 +745,8 @@ def _kawaPS(args: str, stdin: str = None):
     except OSError as e:
         errLog("ERROR","MACROSS.kawamori()",f"Could not start {exe} to read a protected key: {e}")
         return False,f"Could not start {exe}: {e}"
+    finally:
+        _conRestore(con,"kawamori (powershell call)")
     if r.returncode != 0:
         return False,(r.stderr or r.stdout or "unknown error").strip()
     return True,r.stdout
@@ -700,7 +773,11 @@ def _kawamoriOwn(name: str, ask: str = None, replace: bool = False):
             w(f" Your saved '{name}' value could not be used, so it needs to be entered again.","y")
     prompt = ask or f"Paste your value for '{name}' (it will be protected for your account only)"
     w(f" {prompt}","c")
-    value = getpass(" > ").strip()
+    con = _conState()
+    try:
+        value = getpass(" > ").strip()
+    finally:
+        _conRestore(con,"kawamori (value prompt)")
     if not value:
         w(" No value entered.","y")
         return None
@@ -1022,6 +1099,75 @@ def findDF(val:any,lang:str=".*",emax:int=None,rtype:str=".*",exact:bool=False) 
     return res
 
 
+def _aprStrict() -> bool:
+    """ Strict python checks on? (config key 'str' in the MACROSS environment, '1' or '0'; a
+ missing value counts as strict, like powershell's confStrict_) """
+    for d in (getenv("MACONF") or "").split(";"):
+        k,_,v = d.partition("::")
+        if k == "str" and v:
+            try:
+                return b64.b64decode(v).decode("utf-8").strip() != "0"
+            except (ValueError,UnicodeDecodeError):
+                return True
+    return True
+
+
+def _aprGate(diamond: str, fullpath: str) -> bool:
+    """ Approval check for a python diamond launched with valkyrie() (the MACROSS menu uses
+ powershell's aprGate_). An unapproved diamond (not in the config's 'apr' list) is refused
+ if pyscan finds it can reach protected functions such as kawamori. pyscan runs in its own
+ isolated python process, so the calling diamond can't interfere with the check. """
+    here = path.dirname(path.abspath(__file__))
+    scanner = path.join(here,"pyscan.py")
+    ## The checker files must match the hashes pinned in the signed validation.ps1 (powershell
+    ## passes them in MACROSSPIN); if they don't, nothing is checked and python launches are refused
+    pins = dict(x.split("=",1) for x in (getenv("MACROSSPIN") or "").split(";") if "=" in x)
+    changed = []
+    for fn in ("pyscan.py","macross.py"):
+        try:
+            with open(path.join(here,fn),"rb") as f:
+                h = _sha256(f.read()).hexdigest().upper()
+        except OSError:
+            h = None
+        if not h or pins.get(fn,"").upper() != h:
+            changed.append(fn)
+    strict = _aprStrict()
+    if changed and not strict:
+        errLog("WARN","MACROSS.diamondAudit",f"{', '.join(changed)} changed (does not match the hash pinned in "
+               f"validation.ps1); {diamond} launched anyway (valkyrie; strict mode off)",f"file={fullpath}")
+    elif changed:
+        errLog("WARN","MACROSS.diamondAudit",f"BLOCKED python diamond {diamond} for {USR} (valkyrie): "
+               f"{', '.join(changed)} changed (does not match the hash pinned in validation.ps1)",f"file={fullpath}")
+        w(f"\n {diamond} was not launched: MACROSS's python files ({', '.join(changed)}) have changed. Notify the admin. ","k","y")
+        return False
+    try:
+        r = run([MACPY or sys.executable,"-I","-B",scanner,"--gate",fullpath],
+                stdin=DEVNULL,capture_output=True,text=True,encoding="utf-8",errors="replace",
+                creationflags=NOCON)
+        g = loads(r.stdout)
+    except (OSError,ValueError) as e:
+        g = {"run":False,"approved":False,"sha256":None,"why":[f"could not be checked: {e}"]}
+    x = f"sha256={g.get('sha256')}\tfile={fullpath}"
+    if g.get("approved"):
+        errLog("INFO","MACROSS.diamondAudit",f"Approved python diamond {diamond} launched by {USR} (valkyrie)",x)
+        return True
+    if not g.get("run") and not strict:
+        why = [str(y) for y in (g.get("why") or [])]
+        errLog("WARN","MACROSS.diamondAudit",f"Unapproved python diamond {diamond} launched by {USR} "
+               f"(valkyrie; can reach protected functions; strict mode off)",x,"why=" + "; ".join(why))
+        return True
+    if not g.get("run"):
+        why = [str(y) for y in (g.get("why") or [])]
+        errLog("WARN","MACROSS.diamondAudit",f"BLOCKED unapproved python diamond {diamond} for {USR} (valkyrie)",
+               x,"why=" + "; ".join(why))
+        w(f"\n {diamond} is not approved for accessing core functions. Notify the admin for approval. ","k","y")
+        for y in why[:5]:
+            w(f"   {y}","y")
+        return False
+    errLog("WARN","MACROSS.diamondAudit",f"Unapproved python diamond {diamond} launched by {USR} (valkyrie; no protected functions found)",x)
+    return True
+
+
 def valkyrie(Diamond:str=None,Caller:str=None,Protoculture:any=None,Spiritia:any=None,response:bool=False) -> any:
     """
 ######################################################################################
@@ -1208,6 +1354,9 @@ def valkyrie(Diamond:str=None,Caller:str=None,Protoculture:any=None,Spiritia:any
             if Spiritia is not None:
                 call += ["-spiritia",str(Spiritia)]
         else:
+            ## Same approval check as the MACROSS menu (powershell's aprGate_)
+            if not _aprGate(Diamond,fullpath):
+                return False
             call = [MACPY or sys.executable,fullpath]
             if Spiritia is not None:
                 call.append(str(Spiritia))
@@ -1673,12 +1822,15 @@ def screenResultsForm(text:str="",images:any=None,header:str="MACROSS results",
 
         ## -STA: WinForms and the clipboard ("Copy text") need a single-threaded apartment.
         ## stdout is not captured, so powershell's own console fallback still reaches the user.
+        con = _conState()
         try:
             r = run([exe,"-NoProfile","-NonInteractive","-STA","-Command",cmd],
                     stderr=PIPE,text=True,encoding="utf-8",errors="replace")
         except OSError as e:
+            _conRestore(con,"screenResultsForm")
             errLog("WARN","MACROSS.screenResultsForm()",f"Could not start {exe}: {e}")
             return fallback_(f"could not start {exe}")
+        _conRestore(con,"screenResultsForm")
         if r.returncode != 0:
             err = (r.stderr or "unknown error").strip()
             errLog("WARN","MACROSS.screenResultsForm()",err)
