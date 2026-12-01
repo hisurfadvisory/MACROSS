@@ -1,8 +1,21 @@
 ## MACROSS configuration management
 
+
+$pa0_ = @{
+    p1_='cGFzc3dvcmQ='
+    p2_='UGFzc3dvcmQ='
+    a1_='YWRtaW4gcGFzc3dvcmQ='
+    a2_='YWRtaW4gdXNlcnM='
+    a3_='dXNlcm5hbWVz'
+}
+$pa0_.keys | %{
+    gerwalk $pa0_.$_
+    Set-Variable -Name $_ -Value $dyrl_PT
+}; rv $pa0_
+
 ## Every user account in an AD group, including members of nested groups, as samAccountNames
 ## for confirmUsers to (de)select. Needs the RSAT ActiveDirectory module. The names are stored
-## without a domain (setUser matches them to the bare username); kngResolve_ adds the domain
+## without a domain (setUser matches them to the bare acct name); kngResolve_ adds the domain
 ## when it looks up their SIDs.
 function findUsers($gpnm){
     $n = "$gpnm".Trim() -replace '^.+\\'          ## allow DOMAIN\group
@@ -136,18 +149,17 @@ function wizard([switch]$tiers,[string]$adminpw){
     $list = @{}
     if(-not $tiers){
         $required = @{
-            'a'=@('Default Python','ICAgU2V0IGEgY3VzdG9tIGRlZmF1bHQgcGF0aCB0byB0aGUgcHl0aG9uIGV4ZWN1dGFibGUKICAgeW91IHdpc2ggdG8gdXNlLiBNQUNST1NTIHdpbGwgaW5jbHVkZSBpdCBhbG9uZyB3aXRoCiAgIGFueSBzeXN0ZW0gcHl0aG9uIHRoYXQgaXMgaW5zdGFsbGVkIG9uIHRoZSBzeXN0ZW0gc28KICAgdGhhdCB5b3VyIGF1dG9tYXRpb25zIGNhbiBzZWxlY3QgdGhlIGFwcHJvcHJpYXRlIG9uZS4=');
-            'b'=@('AI URL','ICAgVGhlIGJhc2UgVVJMIGZvciB5b3VyIEFJIHNlcnZpY2UvQVBJ')
-            'c'=@('Debugging restricted','ICAgUkVTVFJJQ1QgQ09NTUFORFM6IEFsbCB1c2VycyBoYXZlIGFjY2VzcyB0byB0aGUgZGVidWdnZXIgKHNvIAogICB0aGF0IGFueW9uZSBjYW4gd3JpdGUgYXV0b21hdGlvbnMgdGhhdCB0aGV5IGNhbiB0ZXN0IGFuZCBhZGQgdG8gCiAgIFNLWU5FVCkuIFRoZSBkZWZhdWx0IHdpbGwgcmVxdWlyZSB0aGUgYWRtaW4gcGFzc3dvcmQgdG8gdXNlCiAgIGNlcnRhaW4gY29tbWFuZHMgJiBmdW5jdGlvbi4gVW5jaGVjayB0byBkaXNhYmxlIHJlc3RyaWN0aW9uLg==');
-            'd'=@('Content path','ICAgQ09OVEVOVCBQQVRIOiBZb3UgY2FuIHNwZWNpZnkgYSBzaGFyZS9zZXJ2ZXIgd2hlcmUgY29udGVudCANCiAgIG9yIGVucmljaG1lbnQgZmlsZXMgKGpzb24sIHhtbCwgY3N2LCBldGMuKSBjYW4gYmUgcmVndWxhcmx5IA0KICAgYWNjZXNzZWQgYnkgU0tZTkVUIGh1bnRlciBzY3JpcHRzLiBUaGUgZGVmYXVsdCBpcyBTS1lORVQncw0KICAgbG9jYWwgcmVzb3VyY2VzIGZvbGRlci4=');
-            'e'=@('Logs folder','ICAgU0tZTkVUIExPR1M6IEVudGVyIGEgbG9jYXRpb24gZm9yIFNLWU5FVCB0byB3cml0ZSBsb2dzIHRvLiAKICAgVGhlIGRlZmF1bHQgbG9jYXRpb24gaXMgaW4gU0tZTkVUJ3MgbG9jYWwgcmVzb3VyY2VzIGZvbGRlci4KICAgRW50ZXIgIm5vbmUiIHRvIGRpc2FibGUgbG9nZ2luZy4=');
-            'g'=@('Strict python','ICAgU1RSSUNUIFBZVEhPTiBDSEVDS1M6IFVuYXBwcm92ZWQgcHl0aG9uIGRpYW1vbmRzIHRoYXQgY2FuIHJlYWNoIHByb3RlY3RlZAogICBmdW5jdGlvbnMgKGthd2Ftb3JpIGtleXMsIHJ1bm5pbmcgY29tbWFuZHMpIGFyZSByZWZ1c2VkLiBVbmNoZWNrIG9uIGEgc2luZ2xlLXVzZXIKICAgb3IgaG9tZSBuZXR3b3JrIHRvIG9ubHkgbG9nIHRoZW0gaW5zdGVhZC4=');
-            'f'=@('Log server','ICAgU0VJTS9Mb2cgc2VydmVyOiBFbnRlciBhIDxob3N0bmFtZXxpcD46cG9ydCB2YWx1ZSB0byBlbmFibGUKICAgc2VuZGluZyBNQUNST1NTIGxvZ3MgdG8geW91ciBsb2cgY29sbGVjdG9yLiBJZiB5b3Ugc2V0ICJMb2dzCiAgIEZvbGRlciIgdG8gIm5vbmUiLCB0aGlzIHdpbGwgYmUgaWdub3JlZC4=');
+            'a'=@('Default Python',"`t PYTHON VERSIONS: MACROSS looks for the default python install with`n`tpowershell's `"py`" alias; you can specify a direct path to an alternate`n`tpython executable here if necessary. In your diamond scripts, setting`n`tthe language field to 'python0' will use this alt python; 'python1' `n`ttells MACROSS to execute your script with the default `"py`" command.");
+            'b'=@('AI URL',"`t AI: The base URL for your AI service/API")
+            'c'=@('Debugging restricted',"`t RESTRICT COMMANDS: All users have access to the debugger (so`n`tthat anyone can write automations that they can test and add to`n`tMACROSS). The default will require the admin password to use`n`tcertain commands & function. Uncheck to disable restriction.");
+            'd'=@('Content path',"`t CONTENT PATH: You can specify a share/server where content`n`tor enrichment files (json, xml, csv, etc.) can be regularly`n`taccessed by MACROSS diamond scripts. The default is MACROSS'`n`tlocal resources folder.");
+            'e'=@('Logs folder',"`t MACROSS LOGS: Enter a location for MACROSS to write logs to.`n`tThe default location is in MACROSS' local resources folder.`n`tEnter `"none`" to disable logging.");
+            'g'=@('Strict python',"`t STRICT PYTHON: Enforce strict review of python code added to diamond`n`tscripts; uncheck this item if you want to allow new python scripts`n`tto be executable without being added to the internal approved list first.`n`t(Not recommended in a multi-user environment that uses MACROSS'`n`tkawamori key encryption)");
+            'f'=@('Log server',"`t SEIM/Log server: Enter a <hostname|ip>:port value to enable`n`tsending MACROSS logs to your log collector. If you set `"Logs`n`tFolder`" to `"none`" to disable logging, this will be ignored.");
         }
         $required.keys | Sort | %{
-            gerwalk $required.$_[1]
             w "$($required.$_[0])`:" g
-            w "$dyrl_PT`n"
+            w "$($required.$_[1])`n"
         }
     }
     "`n"
@@ -173,8 +185,8 @@ function wizard([switch]$tiers,[string]$adminpw){
     $cfgwiz.Size = New-Object System.Drawing.Size(810,400)
     $cfgwiz.StartPosition = "CenterScreen"
 
-    $logo.Width = 100
-    $logo.Height = 72
+    $logo.Width = 200
+    $logo.Height = 60
     $logo.Location = New-Object System.Drawing.Point(10,2)
     $logo.Image = $icon
     $cfgwiz.Controls.Add($logo)
@@ -182,16 +194,16 @@ function wizard([switch]$tiers,[string]$adminpw){
 
 
     if($tiers){
-        $loc = 118
+        $loc = 100
         $sz = @(775,34)
-        $itxt = 'Enter comma-separated usernames, OR a single GPO name per field.'
-        $mtxt = $tiermsg[0] -Join ' '
+        $itxt = "Enter comma-separated $a3_, OR a single GPO name per field."
+        #$mtxt = 
     }
     else{
-        $loc = 135
-        $sz = @(890,35)
+        $loc = 130
+        $sz = @(880,35)
         $itxt = "INITIAL RUN: This wizard will create your config file in:`n $($dyrl_CONFIG[0])"
-        $mtxt = $tiermsg[2..3] -Join ' '
+        #$mtxt = 
     }
 
     $info = New-Object System.Windows.Forms.Label
@@ -204,9 +216,9 @@ function wizard([switch]$tiers,[string]$adminpw){
 
     $mandated = New-Object System.Windows.Forms.Label
     $mandated.Location = New-Object System.Drawing.Point(10,73)
-    $mandated.Size = New-Object System.Drawing.Size(800,35)
+    $mandated.Size = New-Object System.Drawing.Size(0,0)
     $mandated.Font = [System.Drawing.Font]::new("Consolas",10)
-    $mandated.Text = $mtxt
+    #$mandated.Text = $mtxt
     $cfgwiz.Controls.Add($mandated)
 
 
@@ -409,7 +421,7 @@ function wizard([switch]$tiers,[string]$adminpw){
     if(-not $tiers){ & $checkTp }           ## start disabled until the team passphrase is valid
     $a = $cfgwiz.ShowDialog()
 
-    if(-not $clicked){Exit}
+    if(-not $clicked){ varCleanup -c; Exit }
     else{ rv clicked -Scope Script; Return $list }
 }
 function returnDefault($ix,[switch]$bdis){
@@ -461,7 +473,7 @@ function configAccess($t){
     }
     elseif($z -eq 'u'){
         $l = 1
-        $members = (getBlox -t 'MACROSS USER LIST' -i 'Paste a list of usernames (one per line); use CTRL+ENTER to manually add newlines') | ?{$_ -Match "\w"}
+        $members = (getBlox -t 'MACROSS USER LIST' -i "Paste a list of $a3_ (one per line); use CTRL+ENTER to manually add newlines") | ?{$_ -Match "\w"}
         if($members[0] -eq ''){ $z = 'none' }
     }
     "`n"
@@ -495,7 +507,7 @@ function addWrites($m,$skycf='MACROSS CONFIGURATION'){
                 -b 0 -i 48 -l $skycf
         }
         elseif($k -eq 'apr'){
-            $k = yorn -q 'Approved diamond scripts are managed in the form (option 5 of the config menu, or "diamondAudit -approve" in the debug menu).' `
+            $k = yorn -q 'Approved diamond scripts are managed in the configs (option 2 of the config menu, or "diamondAudit -approve" in the debug menu).' `
                 -b 0 -i 48 -l $skycf
         }
         elseif($dyrl_CONF[$k]){
@@ -516,24 +528,16 @@ function addWrites($m,$skycf='MACROSS CONFIGURATION'){
     Return @($k,$v,$modified,$extra[0],$extra[1])
 }
 function runStart($update=0,$micro=@('Ymww','ZGkx','ZGky','dWFj'),$static){
-    ## Ask for the new admin password (twice); returns it as plaintext
     function in_(){
         $n1 = 100; $n3 = 101
         while($n1 -ne $n3){
-            gerwalk -h 456E7465722061206E65772061646D696E2070617373776F7264
-            $n0 = Read-Host "         $dyrl_PT" -AsSecureString
+            $n0 = Read-Host "         Enter a new $a1_" -AsSecureString
             $n1 = byter $n0
-            gerwalk -h 456E74657220746865206E65772061646D696E2070617373776F726420616761696E
-            $n2 = Read-Host " $dyrl_PT" -AsSecureString
+            $n2 = Read-Host " Enter the new $a1_ again" -AsSecureString
             $n3 = byter $n2
             if($n1 -ne $n3){ w "$nomsg`n" y }
         }
-        gerwalk 'NTk2Rjc1MjA3NzY5NkM2QzIwNkU2NTY1NjQyMDc0Njg2OTczMjA3MDY
-        xNzM3Mzc3NkY3MjY0MjA2OTY2MjA3OTZGNzUyMDc3NjE2RTc0MjA3NDZGMjA2MzY4
-        NjE2RTY3NjUyMDUzNEI1OTRFNDU1NDI3NzMyMDYzNkY2RTY2Njk2Nzc1NzI2MTc0N
-        jk2RjZFNzMyMDZDNjE3NDY1NzIyRQ=='
-        gerwalk -h $dyrl_PT
-        w "`n $dyrl_PT`n`n" y
+        w "`n You will need this $p2_ if you want to change MACROSS's configurations later.`n`n" y
         Return $n3
     }
     $valid = mkList; $bar = battroid -b; $mod = $false
@@ -541,18 +545,15 @@ function runStart($update=0,$micro=@('Ymww','ZGkx','ZGky','dWFj'),$static){
     $bar = " your value >$(' '*5)$bar "
 
     if($update -eq 0){
-        ## First-time setup only: no log folder yet. On updates (config menu 1/2) dyrl_LOG
-        ## is already locked by MACROSS.ps1 and logging stays on.
         $Global:dyrl_LOG = 'none'
-        gerwalk 50617373776F72647320646F206E6F74206D6174636821 -h
-        $nomsg = $dyrl_PT
+        $nomsg = "$p1_ do not match!"
         $di = @($(Get-Random -Min 11111 -Max 99999),$(Get-Random -Min 11111 -Max 99999))
         $Global:N_ = $(startUp -new $di)
         $di1 = $di[0]
         $di2 = $di[1]
     }
-    gerwalk "$('20'*31)534B594E455420494E495449414C205345545550" -h
-    screenResults $dyrl_PT
+    
+    screenResults "$(' '*30)MACROSS INITIAL SETUP"
     screenResults -e
     "`n"
     if($update -lt 2){
@@ -586,7 +587,7 @@ function runStart($update=0,$micro=@('Ymww','ZGkx','ZGky','dWFj'),$static){
         }
 
         $conf = @{}; $ci = 0
-        $reform.keys | ?{"$_" -notIn $hkm -and $_ -notMatch "t[ar][1-3]" -and $_ -notIn @('tpk','tsk','tgp','apr','dap')} | Sort | %{
+        $reform.keys | ?{"$_" -notIn $hkm -and $_ -notMatch "t[ar][1-3]" -and $_ -notIn @('tpk','tsk','tgp','apr')} | Sort | %{
             $c1 = "w~$_"
             if($_ -eq 'dbg'){ $c3 = $dyrl_BLD }
             else{
@@ -736,7 +737,7 @@ function runStart($update=0,$micro=@('Ymww','ZGkx','ZGky','dWFj'),$static){
 }
 function runUserList([switch]$t=$false){
     if($t){ $ulist = getFile -f txt }
-    else{ $ulist = $(getBlox -t 'User list entry' -i 'Paste or Enter usernames, one per line') -Split "`n" }
+    else{ $ulist = $(getBlox -t 'User list entry' -i "Paste or Enter $a3_, one per line") -Split "`n" }
     if($ulist.getType().Name -ne 'Object[]'){ Return $false }
     else{ Return $ulist }
 }
@@ -782,16 +783,13 @@ function runUserTier([switch]$init,$update=0){
         }
         Return $sl
     }
-    gerwalk 'U0tZTkVUIGNhbiB1c2UgYmFzaWMgYWNjZXNzIGNvbnRyb2wgZm9yIHlvdXIgYXV0b21hdGl
-    vbnMuIFlvdSBoYXZlIHR3byBvcHRpb25zIHRvIGNyZWF0ZSBhY2Nlc3MgbGlzdHM6IDEgLSBZb3UgY2F
-    uIGJlZ2luIHByb3ZpZGluZyB0aGUgbmFtZXMgb2YgR3JvdXAgUG9saWNpZXMgeW91ciB1c2VycyBiZWx
-    vbmcgdG8gKHRoaXMgcmVxdWlyZXMgYWRtaW4gcHJpdmlsZWdlcyk7IDIgLSB5b3UgY2FuIG1hbnVhbGx
-    5IGVudGVyL3Bhc3RlIHVzZXJuYW1lcy4gWW91IGNhbiBhZGQgdXNlcnMgaW4gdXAgdG8gdGhyZWUgZ3J
-    vdXBzIC0gdGllcnMgMSB0aHJ1IDMuIERvIHlvdSB3YW50IHRvIHVzZSBhY2Nlc3MgY29udHJvbD8lWW9
-    1IGNhbiBkbyB0aGUgc2FtZSBmb3IgYWRtaW4gdXNlcnMsIGlmIHRoZXkgaGF2ZSBzZXBhcmF0ZSBhY2N
-    vdW50cyB3aXRoIGFkbWluaXN0cmF0aXZlIHByaXZpbGVnZXMuIERvIHlvdSBuZWVkIHRvIHNldCBhZG1
-    pbiB1c2Vycz8='
-    $yq = $dyrl_PT -Split '%'
+    
+    $yq = @(
+        (@('MACROSS can use basic access control for your automations. You have two options to create access lists:',
+        '1 - You can begin providing the names of Group Policies your users belong to (this requires admin privileges);',
+        "2 - you can manually enter/paste $a3_. You can add users in up to three groups - tiers 1 thru 3. Do you",
+        'want to use access control?') -Join ' '),
+        "You can do the same for $a2_`, if they have separate accounts with administrative privileges. Do you need to set $a2_`?")
     if($init){ $yorn = yorn -q $yq[0] -b 4 -i 32 -l 'USER ROLES' }
     elseif(-not $update){ $yorn = 'Yes' }
     w "`n"
@@ -847,21 +845,20 @@ function runModify([switch]$resistance,$actual){
     $upconf = $dyrl_CONF
     $mu = 1
     "`n"
-    @('5570646174652070617373776F7264','55706461746520636F6E66696773','557064617465207573657273') | %{
+    @("Update $p2_",'Update configs and approve scripts','Update users') | %{
         gerwalk -h $_
         w "$mu`. $dyrl_PT" g
         $mu++
     }
     w "4. $(if($upconf['tpk']){ 'Change team passphrase / create new team key' }else{ 'Set up the team passphrase (needed before keys can be created)' })" g
-    w '5. Settings and approved diamond scripts (form)' g
     w 'or "q" to quit.' g
-    while($select -notIn @(1,2,3,4,5,'q')){
+    while($select -notIn @(1,2,3,4,'q')){
         w "`n   Selection: " g -i
         $select = Read-Host
     }
     if($select -eq 'q'){ Return }
     if($select -eq 4){ confTeamMenu_ $actual; Return }
-    if($select -eq 5){ confForm_ $actual; Return }
+    if($select -eq 2){ confForm_ $actual; Return }
     if($select -eq 3){
         foreach($tv in @('tr1','tr2','tr3','ta1','ta2','ta3')){
             try{
@@ -921,7 +918,7 @@ function confStrict_($h=$dyrl_CONF){
     if(-not $h -or -not $h['str']){ Return $true }
     try{ gerwalk $h['str']; Return ("$dyrl_PT".Trim() -ne '0') }catch{ Return $true }
 }
-function confFormSkip_(){ @('di1','di2','uac','bl0','dbg','str','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tpk','tsk','apr','dap') }
+function confFormSkip_(){ @('di1','di2','uac','bl0','dbg','str','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tpk','tsk','apr') }
 
 function confForm_([string]$adminpw,[ValidateSet('settings','diamonds')][string]$tab='settings'){
     if(-not $adminpw){ $adminpw = xEntry }
@@ -951,7 +948,6 @@ function confForm_([string]$adminpw,[ValidateSet('settings','diamonds')][string]
         $v = if($r.apr.Count){ (@($r.apr.Keys) | Sort | %{ "$($_):$($r.apr[$_])" }) -join ',' }else{ 'none' }
         $h['apr'] = gerwalk -e $v
     }
-    if($h.ContainsKey('dap')){ $h.Remove('dap') }      ## the old audit-only list, replaced by 'apr'
     try{ confSave_ $h $adminpw }
     catch{ w "`n The changes were NOT saved: $($_.Exception.Message)" r; Return }
 
@@ -991,8 +987,8 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$s
     $desc = @{
         cre = @('Default python','Path to a preferred python.exe (diamonds with .lang "python0" use it), or "none"')
         hrn = @('AI URL','Base URL of your AI service/API, or "none"')
-        con = @('Content path','Share/folder for content and enrichment files; "keep" = corefuncs\resources')
-        log = @('Logs folder','Where MACROSS writes its logs; "keep" = the default, "none" disables logging')
+        con = @('Content path','Share/folder for content and enrichment files; default is local corefuncs\resources')
+        log = @('Logs folder','Where MACROSS writes its logs; "none" disables logging')
         fwd = @('Log server','SIEM/log collector as <hostname|ip>:port, or "none"')
     }
     $mkLabel = {
@@ -1188,6 +1184,7 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$s
         $row.Cells['name'].ReadOnly = [bool]$r.Path
         $row.Cells['lang'].Value = "$($r.Lang)"
         $row.Cells['prot'].Value = $(if($null -eq $r.Protect){ '' }elseif($r.Protect){ 'yes' }else{ 'no' })
+        $row.Cells['prot'].Style.ForeColor = $(if($row.Cells['prot'].Value -eq 'yes'){ 'LIGHTGREEN' }else{ 'TOMATO' })
         if(@($r.Why).Count){ $row.Cells['prot'].ToolTipText = (@($r.Why) -join "`n") }
         $row.Cells['apr'].Value = "$($r.Approved)"
         $row.Cells['cur'].Value = "$($r.SHA256)"
