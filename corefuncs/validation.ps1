@@ -1,5 +1,42 @@
 ## Functions for MACROSS task validations
 
+## SHA256 of the python files that check unapproved python diamonds (see aprGate_). They're pinned
+## here so this signed script vouches for them: if either file changes, every python diamond is
+## refused until its new hash is entered below and this script is re-signed. The initial config
+## setup prints the current values (pyPinNote_).
+function pyPins_(){ @{
+    'pyscan.py'  = 'CD75546015AAE187CC81D5A5624FC16304F5C6BADE57D186FACC0CD2D6431FF7'
+    'macross.py' = '1C86E7CFC6E4C3887C4678D2002E177896494CBB7A7A43B486FC60349A3C43FF'
+} }
+## The pinned files' current hashes, and the names of any that don't match their pin
+function pyPinNow_(){
+    $h = @{}
+    foreach($f in (pyPins_).Keys){
+        $h[$f] = try{ (Get-FileHash -LiteralPath "$dyrl_PYLIB\$f" -Algorithm SHA256 -ErrorAction Stop).Hash }catch{ 'missing' }
+    }
+    Return $h
+}
+function pyPinBad_(){
+    $p = pyPins_; $n = pyPinNow_
+    @($p.Keys | Sort | ?{ $n[$_] -ne $p[$_] })
+}
+## Shown when the initial setup finishes (upWrite -pins): what goes on which line above
+function pyPinNote_(){
+    $p = pyPins_; $n = pyPinNow_
+    $lines = @{}
+    Select-String -LiteralPath "$dyrl_MACROSS\corefuncs\validation.ps1" -Pattern "^\s+'(pyscan|macross)\.py'\s+=" |
+        Select -First 2 | %{ $lines["$($_.Matches[0].Groups[1].Value).py"] = $_.LineNumber }
+    w "`n PYTHON APPROVAL CHECK" c
+    w ' Unapproved python diamonds are checked by corefuncs\pycross\pyscan.py and macross.py. Their SHA256' g
+    w ' hashes must be pinned in corefuncs\validation.ps1, which is then re-signed:' g
+    foreach($f in @('pyscan.py','macross.py')){
+        $ok = $n[$f] -eq $p[$f]
+        w "   line $($lines[$f]):  '$f' = '$($n[$f])'" $(if($ok){ 'g' }else{ 'y' })
+        if(-not $ok){ w '      (not pinned yet: python diamonds will be refused until it is)' y }
+    }
+    w ' Do this again whenever either file is updated.' g
+}
+
 ## Validate diamond scripts in the diamonds folder
 function diamondCount(){
     $valid = @('#_sdf1','#_ver','#_class')
@@ -13,22 +50,35 @@ function diamondCount(){
     else{ $ext = "*.ps*" }          ## Ignore python scripts if python not installed
 
     ## Record the diamonds list
+    $found = mkList
     foreach( $lc in (Get-ChildItem -File "$dyrl_DMDS\$ext" | Sort -Property Name)){
         $check = gc $lc -First 3
         $lclassed = $true
         0..2 | %{
             if(-not ($check[$_] | sls $valid[$_])){ $lclassed = $false }
         }
-        if($lclassed){
-            $menunum++
-            $ldesc = $check[0] -replace "^\S+ " -replace ','
-            $lver = $check[1] -replace "^\S+ "
-            $lclass = $check[2] -replace "^\S+ "
-            $lname = $lc.Name -replace "\..+$"              ## Strip the file extension
-            $Global:dyrl_FILECT++                           ## Increment total diamond count
-            [macross]$lsc = $lname + ",$lclass" + ",$lver" + ",$($lc.Fullname)" + ",$ldesc,$menunum"   ## Create custom [macross] object
-            $Global:dyrl_LATTS.Add($lname,$lsc)             ## Only collect macross attributes for the user's scripts
+        if($lclassed){ [void]$found.Add(@($lc,$check)) }
+    }
+    ## Static check of the python diamonds (one python run for any that are new or changed; see pyScan_)
+    $pyck = pyScan_ @($found | ?{ $_[0].Extension -eq '.py' } | %{ $_[0].FullName })
+    foreach($fc in $found){
+        $lc = $fc[0]; $check = $fc[1]
+        $menunum++
+        ## (Get-FileHash runs in-process; certutil would start a process per diamond on every menu load)
+        $sig = try{ (Get-FileHash -LiteralPath $lc.FullName -Algorithm SHA256 -ErrorAction Stop).Hash }catch{ 'unreadable' }
+        if($lc.Extension -eq '.py'){ $protect = [int]$pyck[$lc.FullName].protect }
+        else{
+            ## powershell diamonds run under the execution policy, so this is informational only
+            $protect = [int][bool](Select-String -LiteralPath $lc.FullName -SimpleMatch -List -Quiet `
+                -Pattern @('kawamori','iex','invoke-expression','[scriptblock]','hk_PT'))
         }
+        $ldesc = $check[0] -replace "^\S+ " -replace ','
+        $lver = $check[1] -replace "^\S+ "
+        $lclass = $check[2] -replace "^\S+ "
+        $lname = $lc.Name -replace "\..+$"              ## Strip the file extension
+        $Global:dyrl_FILECT++                           ## Increment total diamond count
+        [macross]$lsc = $lname + ",$lclass" + ",$lver" + ",$($lc.Fullname)" + ",$ldesc,$sig,$protect,$menunum"   ## Create custom [macross] object
+        $Global:dyrl_LATTS.Add($lname,$lsc)             ## Only collect macross attributes for the user's scripts
     }
     $menunum = 0
     if($MONTY -or $LIFEOFBRIAN){ pyATTS }
@@ -44,8 +94,11 @@ function varCleanup([switch]$c,[switch]$s){
     if($s){ Return }
 
     ## Remove any global vars created via the installed_programs.json file
-    function customVars_($j="$dyrl_CONTENT\installed_programs.json"){
-        if(Test-Path $j){
+    function customVars_(){
+        ## Same lookup as MACROSS.ps1: the central share first, then corefuncs\resources
+        $j = @("$dyrl_CONTENT\installed_programs.json","$dyrl_RESOURCES\installed_programs.json") |
+            ?{ $_ -and (Test-Path $_) } | Select -First 1
+        if($j){
             (Get-Content -raw $j | ConvertFrom-Json).PSObject.Properties.Value | %{
                 if(Get-Variable -Name "$_"){ Remove-Variable -Force "$_" -Scope Global }
             }
@@ -290,7 +343,7 @@ function pyATTS(){
 }
 function macrossMirror([switch]$c,$nval="11,153,731"){
     if($c){
-        foreach($e in @('PROTOCULTURE','MACONF','MACROSS','CALLER','TEMPENV')){
+        foreach($e in @('PROTOCULTURE','MACONF','MACROSS','CALLER','TEMPENV','MACROSSPIN')){
             gci env: | %{if($_.name -eq $e){ Remove-Item "env:$e" }}
         }
         if($env:HELP){ Remove-Item env:HELP }
@@ -298,11 +351,12 @@ function macrossMirror([switch]$c,$nval="11,153,731"){
     else{
         $np,$opt = 'F','F'
         $l = mkList
-        startUp; $dyrl_CONF.keys | Sort -Descending | ?{$_ -notIn @('di1','di2','tsk')} | %{     ## python never needs the sealed team key
+        startUp; $dyrl_CONF.keys | Sort -Descending | ?{$_ -notIn @('di1','di2','tsk')} | %{     ## python never needs the sealed team key ('apr' is kept: python's valkyrie checks it)
             [void]$l.add($_ + '::' + "$($dyrl_CONF[$_])")
         }
         $psv = $PSVersionTable.PSVersion.Major
         $env:MACONF = "$($l -join ';')"
+        $pin = pyPins_; $env:MACROSSPIN = (@($pin.Keys) | Sort | %{ "$_=$($pin[$_])" }) -join ';'   ## for python's valkyrie check
         if($ROBOTECH){ $np = 'T' }
         if($dyrl_OPT1){ $opt = 'T' }
         if($HELP){ $env:HELP = 'T' }
@@ -848,6 +902,11 @@ function valkyrie(){   #mp
 
     if( $valid -and (Test-Path -Path $diamond) ){
         startUp
+        if(-not (aprGate_ $m)){         ## same approval check as the main menu (flightDeck)
+            $Global:dyrl_NEWW = $false
+            Remove-Variable -Force CALLER -Scope Global -ErrorAction SilentlyContinue
+            Return
+        }
         if($lang -Like 'python*'){
             $result = "$($dyrl_PG[1])\PROTOCULTURE.vf1"
             $sorted = "$($N_[0]),$($N_[1] -join ''),$($N_[2] -join '')"
@@ -1144,6 +1203,10 @@ function flightDeck($dmd){
 
         if( $check -and $valid ){
             startUp
+            ## Validate the selected script against the approved list (config key 'apr'). Python scripts
+            ## can't be digitally signed, so unapproved python that pyscan flags as able to reach
+            ## protected functions (kawamori etc.) is refused; see aprGate_
+            if(-not (aprGate_ $dmd)){ Return }
             $sorted = "$($N_[0]),$($N_[1] -join ''),$($N_[2] -join '')"
 
             # Run the diamond selected by the user
@@ -1173,6 +1236,254 @@ function flightDeck($dmd){
     }
     ## Diamond failures are reported by the launcher (see diamondFault)
 }
+################################
+## Approved diamond scripts. Python diamonds can't be Authenticode-signed, so MACROSS keeps an
+## admin-approved list of diamond scripts and their SHA256 hashes in the config key 'apr'
+## ("NAME:SHA256,NAME:SHA256,..." or "none"), which the config's encryption and admin signature
+## protect. Admins manage it with the approval form (config menu option 5, or diamondAudit -approve).
+## At launch (flightDeck, valkyrie, and python's valkyrie) the diamond is hashed again. Unapproved
+## python is refused if pyscan (corefuncs\pycross\pyscan.py) finds it can reach protected
+## functions (kawamori keys, running commands, native or dynamic code); any other unapproved
+## diamond still runs, but the launch is logged.
+## (Only the diamond file is hashed, not modules it imports; pyscan flags imports of local code.)
+################################
+
+## Parse an 'apr' value into an ordered NAME -> SHA256 table (case-insensitive names, upper-case
+## hashes; malformed entries are skipped)
+function aprParse_([string]$text){
+    $l = [ordered]@{}
+    foreach($pair in ("$text" -split ',')){
+        $nm,$hs = $pair -split ':',2
+        $nm = "$nm".Trim(); $hs = "$hs".Trim()
+        if($nm -and $hs -match '^[0-9a-fA-F]{64}$'){ $l[$nm] = $hs.ToUpper() }
+    }
+    Return $l
+}
+## The decoded 'apr' value of a config hashtable (default: this session's config), or "none"
+function aprText_($h=$dyrl_CONF){
+    if(-not $h -or -not $h['apr']){ Return 'none' }
+    try{ gerwalk $h['apr']; Return "$dyrl_PT" }catch{ Return 'none' }
+}
+## Every diamond script in the diamonds folder (.ps1/.py with the #_sdf1/#_ver/#_class header)
+## with its SHA256. Names are made the same way as diamondCount's (the [macross] .name)
+function aprFiles_(){
+    $hdr = @('#_sdf1','#_ver','#_class')
+    foreach($f in @(Get-ChildItem -File -Path "$dyrl_DMDS\*" -Include '*.ps1','*.py' -ErrorAction SilentlyContinue | Sort Name)){
+        $top = @(Get-Content -LiteralPath $f.FullName -TotalCount 3 -ErrorAction SilentlyContinue)
+        $ok = $top.Count -eq 3
+        for($i = 0; $ok -and $i -lt 3; $i++){ if("$($top[$i])" -notMatch $hdr[$i]){ $ok = $false } }
+        if(-not $ok){ Continue }
+        [pscustomobject][ordered]@{
+            Name   = $f.Name -replace "\..+$"
+            File   = $f.Name
+            Lang   = $(if($f.Extension -eq '.py'){ 'python' }else{ 'powershell' })
+            SHA256 = $(try{ (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256 -ErrorAction Stop).Hash }catch{ $null })
+            Path   = $f.FullName
+        }
+    }
+}
+## 'apr' value for a new config: every diamond already in the folder, or "none"
+function aprDefault_(){
+    $f = @(aprFiles_ | ?{ $_.SHA256 })
+    if(-not $f.Count){ Return 'none' }
+    Return (($f | %{ "$($_.Name):$($_.SHA256)" }) -join ',')
+}
+## What changed between two NAME -> SHA256 tables ("approved X", "updated X", "removed X")
+function aprDiff_($old,$new){
+    $c = mkList
+    foreach($k in @($new.Keys)){
+        if(-not $old.Contains($k)){ [void]$c.Add("approved $k") }
+        elseif($old[$k] -ne $new[$k]){ [void]$c.Add("updated $k") }
+    }
+    foreach($k in @($old.Keys)){ if(-not $new.Contains($k)){ [void]$c.Add("removed $k") } }
+    Return ,$c
+}
+## Powershell diamonds run under the execution policy, so their 'protect' flag is informational
+function psProtect_([string]$path){
+    Return [int][bool](Select-String -LiteralPath $path -SimpleMatch -List -Quiet -ErrorAction SilentlyContinue `
+        -Pattern @('kawamori','iex','invoke-expression','[scriptblock]','hk_PT'))
+}
+
+## Static check of python diamonds with corefuncs\pycross\pyscan.py. It runs isolated (-I: no
+## PYTHONPATH, user site-packages or script folder, so nothing dropped in the diamonds folder can
+## stand in for it or its imports). Returns path -> @{protect=0|1; why=@(...)}. Results are kept
+## for the session per file hash + folder contents (a new file in the diamonds folder can change
+## the result); failures aren't kept, and count as protected.
+function pyScan_([string[]]$paths){
+    $out = @{}
+    $paths = @($paths | ?{ $_ })
+    if(-not $paths.Count){ Return $out }
+    $bad = pyPinBad_
+    if($bad.Count){     ## the checker can't be trusted, so nothing passes it
+        foreach($p in $paths){ $out[$p] = @{ protect = 1; why = @("not checked: $($bad -join ', ') changed (does not match the hash pinned in validation.ps1)") } }
+        Return $out
+    }
+    if($Global:dyrl_PYSCAN -isNot [hashtable]){ $Global:dyrl_PYSCAN = @{} }
+    $layout = (@(Get-ChildItem -Name -Force -LiteralPath $dyrl_DMDS,$dyrl_PYLIB -ErrorAction SilentlyContinue) | Sort) -join '|'
+    $todo = mkList
+    foreach($p in $paths){
+        $sha = try{ (Get-FileHash -LiteralPath $p -Algorithm SHA256 -ErrorAction Stop).Hash }catch{ $null }
+        $key = "$sha|$layout"
+        if($sha -and $dyrl_PYSCAN.ContainsKey($key)){ $out[$p] = $dyrl_PYSCAN[$key] }
+        else{ [void]$todo.Add(@($p,$key,$sha)) }
+    }
+    if(-not $todo.Count){ Return $out }
+
+    $res = $null; $err = 'python is not available'
+    $sa = @('-I','-B',"$dyrl_PYLIB\pyscan.py") + @($todo | %{ $_[0] })
+    try{
+        $j = $null
+        if($LIFEOFBRIAN){ $j = & py @sa 2>$null; $err = 'pyscan gave no result' }
+        elseif($MONTY){ $j = & $dyrl_PYCROSS @sa 2>$null; $err = 'pyscan gave no result' }
+        if($j){ $res = @((("$($j -join "`n")") | ConvertFrom-Json).results) }
+    }
+    catch{ $err = "pyscan failed: $($_.Exception.Message)" }
+    for($i = 0; $i -lt $todo.Count; $i++){
+        $t = $todo[$i]
+        if($res -and $i -lt $res.Count -and $null -ne $res[$i]){
+            $r = @{ protect = [int]$res[$i].protect; why = @($res[$i].why | ?{ $_ }) }
+            if($t[2]){ $dyrl_PYSCAN[$t[1]] = $r }
+        }
+        else{ $r = @{ protect = 1; why = @("could not be checked ($err)") } }
+        $out[$t[0]] = $r
+    }
+    Return $out
+}
+
+## Every diamond file and every 'apr' entry with its status (for diamondAudit and the approval
+## form): approved, CHANGED (hash differs), NEW (not on the list), MISSING (listed, no file),
+## or unreadable. $ok is a NAME -> SHA256 table (default: this session's 'apr')
+function aprScan_($ok=$null){
+    if($null -eq $ok){ $ok = aprParse_ (aprText_) }
+    $files = @(aprFiles_)
+    $pyck = pyScan_ @($files | ?{ $_.Lang -eq 'python' } | %{ $_.Path })
+    foreach($f in $files){
+        $a = $(if($ok.Contains($f.Name)){ $ok[$f.Name] }else{ $null })
+        $st = if(-not $f.SHA256){ 'unreadable' }elseif(-not $a){ 'NEW' }elseif($a -ne $f.SHA256){ 'CHANGED' }else{ 'approved' }
+        if($f.Lang -eq 'python'){ $pr = [int]$pyck[$f.Path].protect; $why = @($pyck[$f.Path].why) }
+        else{ $pr = psProtect_ $f.Path; $why = @() }
+        [pscustomobject][ordered]@{
+            Name=$f.Name; File=$f.File; Lang=$f.Lang; Status=$st; Protect=$pr; Why=$why
+            Approved=$a; SHA256=$f.SHA256; Path=$f.Path
+        }
+    }
+    $names = @($files | %{ $_.Name })
+    foreach($k in @($ok.Keys)){
+        if($k -notIn $names){
+            [pscustomobject][ordered]@{
+                Name=$k; File=''; Lang=''; Status='MISSING'; Protect=$null; Why=@()
+                Approved=$ok[$k]; SHA256=$null; Path=$null
+            }
+        }
+    }
+}
+
+## Launch check (flightDeck, valkyrie). Returns $true if the diamond may run. The file is hashed
+## again here, so a change made after the menu loaded is caught.
+function aprGate_([string]$dmd){
+    $a = $dyrl_LATTS.$dmd
+    if(-not $a){ Return $false }
+    if(-not $dyrl_CONF){ startUp }
+    $py = "$($a.lang)" -Like 'python*'
+    $sha = try{ (Get-FileHash -LiteralPath $a.fname -Algorithm SHA256 -ErrorAction Stop).Hash }catch{ $null }
+    $x = "sha256=$sha`tfile=$($a.fname)`thost=$dyrl_HN0"
+    ## Python diamonds import macross.py, and pyscan.py does the checking: if either doesn't match
+    ## the hash pinned in this (signed) script, no python diamond runs, approved or not
+    $bad = if($py){ pyPinBad_ }else{ @() }
+    if($bad.Count){
+        errLog WARN 'MACROSS.diamondAudit' "BLOCKED python diamond $dmd for $USR`: $($bad -join ', ') changed (does not match the hash pinned in validation.ps1)`t$x" -forward
+        w "`n $dmd was not launched: MACROSS's python files ($($bad -join ', ')) have changed. Notify the admin. " -b y -f k
+        w "`n Hit ENTER to continue." g
+        Read-Host | Out-Null
+        Return $false
+    }
+    if($sha -and $sha -in @($dyrl_APPROVED.sha)){
+        if($py){ errLog INFO 'MACROSS.diamondAudit' "Approved python diamond $dmd launched by $USR`t$x" }
+        Return $true
+    }
+    if(-not $py){
+        errLog WARN 'MACROSS.diamondAudit' "$dmd is not in the macross.conf approved scripts list`t$x"
+        Return $true
+    }
+    $s = if($sha){ (pyScan_ @($a.fname))[$a.fname] }else{ @{ protect = 1; why = @('the file could not be read') } }
+    if($s.protect){
+        $why = @($s.why)
+        errLog WARN 'MACROSS.diamondAudit' "BLOCKED unapproved python diamond $dmd for $USR`t$x`twhy=$($why -join '; ')" -forward
+        w "`n $dmd is not approved for accessing core functions. Notify the admin for approval. " -b y -f k
+        $why | Select -First 5 | %{ w "   $_" y }
+        w "`n Hit ENTER to continue." g
+        Read-Host | Out-Null
+        Return $false
+    }
+    errLog WARN 'MACROSS.diamondAudit' "Unapproved python diamond $dmd launched by $USR (no protected functions found)`t$x" -forward
+    w "`n NOTE: $dmd is not on the admin-approved list. It will still run; this launch has been logged." y
+    Start-Sleep -Milliseconds 1500
+    Return $true
+}
+
+function diamondAudit(){   #mp
+    <#
+    ||shorthelp||
+    Review diamond scripts against the admin-approved list, or open the approval form (admin password).
+    Usage:
+        diamondAudit [-approve]
+
+    ||longhelp||
+    Python diamonds can't be signed the way PowerShell scripts can, so MACROSS keeps an
+    admin-approved list of diamond scripts and their SHA256 hashes inside the (encrypted,
+    signed) config. When a diamond is launched, MACROSS hashes it again:
+
+        approved (on the list, same hash)    runs
+        unapproved python that can reach     refused; logged and forwarded to the SIEM
+          protected functions                  if one is configured
+        any other unapproved diamond         runs; the launch is logged
+
+    "Protected functions" are found by corefuncs\pycross\pyscan.py, which reads the python
+    code without running it: kawamori and other MACROSS key helpers, running commands,
+    native code, dynamic code, changing MACROSS' settings, or importing modules that aren't
+    on its safe list.
+
+    With no options, lists every diamond with its status:
+        approved, NEW, CHANGED, MISSING (listed but no file), or unreadable
+    and whether it is protected (with pyscan's reasons for python diamonds that would be
+    refused).
+
+    -approve  asks for the admin password, then opens the approval form, where you can
+              approve NEW diamonds, update the hash of CHANGED ones, enter a hash by hand,
+              or remove entries (same as option 5 in the config menu).
+              Review the code before approving it! Every change is logged.
+
+    Only the diamond file itself is hashed, not modules it imports.
+
+    ||examples||
+    See what's changed since the last approval:
+
+        diamondAudit
+
+    Approve reviewed diamonds:
+
+        diamondAudit -approve
+
+    #>
+    param([switch]$approve)
+    if(-not $dyrl_CONF){ startUp }
+    if($approve){ confForm_ -tab diamonds; Return }
+    $all = @(aprScan_)
+    if(-not $all.Count){ w "`n No diamond scripts were found in $dyrl_DMDS." y; Return }
+    w ''
+    $all | Select Status,Name,Lang,
+        @{n='Protected';e={ if($null -eq $_.Protect){ '' }elseif($_.Protect){ 'yes' }else{ 'no' } }},
+        @{n='SHA256';e={ $h = "$(if($_.SHA256){ $_.SHA256 }else{ $_.Approved })"; if($h.Length -gt 16){ $h.Substring(0,16) + '...' }else{ $h } }} |
+        Format-Table -AutoSize | Out-String | %{ Write-Host $_.TrimEnd() }
+    foreach($d in @($all | ?{ $_.Lang -eq 'python' -and $_.Status -ne 'approved' -and $_.Protect })){
+        w "`n $($d.Name) will be refused until it is approved:" y
+        $d.Why | Select -First 5 | %{ w "   $_" a }
+    }
+    if(@($all | ?{ $_.Status -ne 'approved' }).Count){
+        w "`n Use 'diamondAudit -approve' (or option 5 in the config menu) to update the approved list." g
+    }
+}
+
 ## Set default values for python execution
 function setPY(){
     $npi = "No python installed"
