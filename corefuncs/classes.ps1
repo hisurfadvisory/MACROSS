@@ -26,6 +26,8 @@ class macross {
     [string]$ver      ## The script version
     [string]$fname    ## The script's full filename + extension
     [string]$desc     ## Description from the script's #_SDF1 line
+    [string]$sig      ## The sha256 of the diamond script
+    [int]$protect     ## if 1, the script potentially accesses sensitive functions; if 0, it does not (used when developing hunters)
     [int]$pos         ## Position in the MACROSS menu; used for selection. This value dynamically changes when scripts are added/removed.
                       ## (Scripts are passed in alpha order)
 
@@ -47,7 +49,9 @@ class macross {
         $this.ver     = ($scriptvalues -Split ',')[8]
         $this.fname   = ($scriptvalues -Split ',')[9]
         $this.desc    = ($scriptvalues -Split ',')[10]
-        $this.pos     = ($scriptvalues -Split ',')[11]
+        $this.sig     = ($scriptvalues -Split ',')[11]
+        $this.protect = ($scriptvalues -Split ',')[12]
+        $this.pos     = ($scriptvalues -Split ',')[13]
     }
 
     ## Attributes are collected automatically, shouldn't need the manual process but who knows
@@ -63,6 +67,8 @@ class macross {
             [string]$ver,
             [string]$fname,
             [string]$desc,
+            [string]$sig,
+            [int]$protect,
             [int]$pos){
         $this.name    = $name
         $this.priv    = $priv
@@ -75,6 +81,8 @@ class macross {
         $this.ver     = $ver
         $this.fname   = $fname
         $this.desc    = $desc
+        $this.sig     = $sig
+        $this.protect = $protect
         $this.pos     = $pos
     }
 
@@ -92,6 +100,8 @@ class macross {
         $rt = ' Response type:               ' + $this.rtype
         $fn = ' Filename:                    ' + $this.fname
         $ds = ' Description                  ' + $this.desc
+        $sg = ' SHA 256                      ' + $this.sig
+        $pt = ' Runs Protected functions     ' + [bool]$this.protect
         $info = "
  $nm
     $ve
@@ -104,6 +114,8 @@ class macross {
     $la
     $rt
     $ev
+    $sg
+    $pt
         "
         Return $info
     }
