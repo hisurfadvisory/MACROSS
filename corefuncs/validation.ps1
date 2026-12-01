@@ -6,7 +6,7 @@
 ## setup prints the current values (pyPinNote_).
 function pyPins_(){ @{
     'pyscan.py'  = 'CD75546015AAE187CC81D5A5624FC16304F5C6BADE57D186FACC0CD2D6431FF7'
-    'macross.py' = '1C86E7CFC6E4C3887C4678D2002E177896494CBB7A7A43B486FC60349A3C43FF'
+    'macross.py' = '381091249198B1581F01522B5F13FB9DB68DBD6075F9AC6A92471FE852BBF68C'
 } }
 ## The pinned files' current hashes, and the names of any that don't match their pin
 function pyPinNow_(){
@@ -1387,10 +1387,16 @@ function aprGate_([string]$dmd){
     $py = "$($a.lang)" -Like 'python*'
     $sha = try{ (Get-FileHash -LiteralPath $a.fname -Algorithm SHA256 -ErrorAction Stop).Hash }catch{ $null }
     $x = "sha256=$sha`tfile=$($a.fname)`thost=$dyrl_HN0"
+    ## Strict python checks (config key 'str', set at startup): only then do the checks below block
+    ## anything; otherwise they're logged. Unset (shouldn't happen) counts as strict.
+    $strict = ($null -eq $Global:dyrl_STRICT) -or [bool]$dyrl_STRICT
     ## Python diamonds import macross.py, and pyscan.py does the checking: if either doesn't match
     ## the hash pinned in this (signed) script, no python diamond runs, approved or not
     $bad = if($py){ pyPinBad_ }else{ @() }
-    if($bad.Count){
+    if($bad.Count -and -not $strict){
+        errLog WARN 'MACROSS.diamondAudit' "$($bad -join ', ') changed (does not match the hash pinned in validation.ps1); $dmd launched anyway (strict mode off)`t$x"
+    }
+    elseif($bad.Count){
         errLog WARN 'MACROSS.diamondAudit' "BLOCKED python diamond $dmd for $USR`: $($bad -join ', ') changed (does not match the hash pinned in validation.ps1)`t$x" -forward
         w "`n $dmd was not launched: MACROSS's python files ($($bad -join ', ')) have changed. Notify the admin. " -b y -f k
         w "`n Hit ENTER to continue." g
@@ -1406,6 +1412,13 @@ function aprGate_([string]$dmd){
         Return $true
     }
     $s = if($sha){ (pyScan_ @($a.fname))[$a.fname] }else{ @{ protect = 1; why = @('the file could not be read') } }
+    if($s.protect -and -not $strict){
+        errLog WARN 'MACROSS.diamondAudit' "Unapproved python diamond $dmd launched by $USR (can reach protected functions; strict mode off)`t$x`twhy=$((@($s.why)) -join '; ')" -forward
+        w "`n NOTE: $dmd is not approved and can reach protected functions. It will run because strict mode is off;" y
+        w ' this launch has been logged.' y
+        Start-Sleep -Milliseconds 1500
+        Return $true
+    }
     if($s.protect){
         $why = @($s.why)
         errLog WARN 'MACROSS.diamondAudit' "BLOCKED unapproved python diamond $dmd for $USR`t$x`twhy=$($why -join '; ')" -forward
@@ -1437,6 +1450,10 @@ function diamondAudit(){   #mp
         unapproved python that can reach     refused; logged and forwarded to the SIEM
           protected functions                  if one is configured
         any other unapproved diamond         runs; the launch is logged
+
+    The refusals (including the pinned-hash check on pyscan.py/macross.py) only apply in
+    strict mode, config key 'str' (Settings tab of the config form, on by default). With it
+    off, those launches run and are logged as WARN instead (e.g. single-user networks).
 
     "Protected functions" are found by corefuncs\pycross\pyscan.py, which reads the python
     code without running it: kawamori and other MACROSS key helpers, running commands,
@@ -1476,7 +1493,7 @@ function diamondAudit(){   #mp
         @{n='SHA256';e={ $h = "$(if($_.SHA256){ $_.SHA256 }else{ $_.Approved })"; if($h.Length -gt 16){ $h.Substring(0,16) + '...' }else{ $h } }} |
         Format-Table -AutoSize | Out-String | %{ Write-Host $_.TrimEnd() }
     foreach($d in @($all | ?{ $_.Lang -eq 'python' -and $_.Status -ne 'approved' -and $_.Protect })){
-        w "`n $($d.Name) will be refused until it is approved:" y
+        w "`n $($d.Name) $(if(confStrict_){ 'will be refused until it is approved' }else{ 'would be refused in strict mode (now off)' }):" y
         $d.Why | Select -First 5 | %{ w "   $_" a }
     }
     if(@($all | ?{ $_.Status -ne 'approved' }).Count){
