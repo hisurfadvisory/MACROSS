@@ -490,6 +490,10 @@ function addWrites($m,$skycf='MACROSS CONFIGURATION'){
             $k = yorn -q 'This index can only be changed when updating GPO or userlists.' `
                 -b 0 -i 48 -l $skycf
         }
+        elseif($k -eq 'apr'){
+            $k = yorn -q 'Approved diamond scripts are managed in the form (option 5 of the config menu, or "diamondAudit -approve" in the debug menu).' `
+                -b 0 -i 48 -l $skycf
+        }
         elseif($dyrl_CONF[$k]){
             gerwalk $dyrl_CONF.$k
             $z = yorn -q "Do you want to replace `"$dyrl_PT`"?" -b 4 -i 32 -l $skycf
@@ -529,10 +533,13 @@ function runStart($update=0,$micro=@('Ymww','ZGkx','ZGky','dWFj'),$static){
         Return $n3
     }
     $valid = mkList; $bar = battroid -b; $mod = $false
-    $Global:dyrl_LOG = 'none'; $env:MACROSS = "$dyrl_MACROSS"
+    $env:MACROSS = "$dyrl_MACROSS"
     $bar = " your value >$(' '*5)$bar "
 
     if($update -eq 0){
+        ## First-time setup only: no log folder yet. On updates (config menu 1/2) dyrl_LOG
+        ## is already locked by MACROSS.ps1 and logging stays on.
+        $Global:dyrl_LOG = 'none'
         gerwalk 50617373776F72647320646F206E6F74206D6174636821 -h
         $nomsg = $dyrl_PT
         $di = @($(Get-Random -Min 11111 -Max 99999),$(Get-Random -Min 11111 -Max 99999))
@@ -574,7 +581,7 @@ function runStart($update=0,$micro=@('Ymww','ZGkx','ZGky','dWFj'),$static){
         }
 
         $conf = @{}; $ci = 0
-        $reform.keys | ?{"$_" -notIn $hkm -and $_ -notMatch "t[ar][1-3]" -and $_ -notIn @('tpk','tsk','tgp')} | Sort | %{
+        $reform.keys | ?{"$_" -notIn $hkm -and $_ -notMatch "t[ar][1-3]" -and $_ -notIn @('tpk','tsk','tgp','apr','dap')} | Sort | %{
             $c1 = "w~$_"
             if($_ -eq 'dbg'){ $c3 = $dyrl_BLD }
             else{
@@ -686,6 +693,15 @@ function runStart($update=0,$micro=@('Ymww','ZGkx','ZGky','dWFj'),$static){
             'fwd'
             ) | %{ $required.add($_,$(gerwalk -e $wiz.$_)) }
 
+        ## Approved diamond scripts: every diamond already in the diamonds folder ("none" if it's
+        ## empty). Manage the list later with option 5 of the config menu.
+        $aprv = aprDefault_
+        $required.add('apr',$(gerwalk -e $aprv))
+        if($aprv -ne 'none'){
+            w "`n Approved the diamond scripts already installed: $(@(($aprv -split ',') | %{ ($_ -split ':')[0] }) -join ', ')" g
+        }
+        else{ w "`n No diamond scripts are installed yet; approve new ones with option 5 of the config menu." g }
+
         ## Team passphrase for protected keys (kawamori), set here so it's chosen by the admin
         ## Team key from the passphrase entered in the setup form (the form requires 12+ characters)
         $tpw = "$($wiz.tpw)"
@@ -709,7 +725,7 @@ function runStart($update=0,$micro=@('Ymww','ZGkx','ZGky','dWFj'),$static){
     if($mod){
         w "`n Formatting and encrypting configurations...`n" g
         gerwalk QEBA
-        upWrite -n $nap -c $($valid -Join "$dyrl_PT") -f -oldpass $static
+        upWrite -n $nap -c $($valid -Join "$dyrl_PT") -f -oldpass $static -pins:($update -eq 0)
     }
 }
 function runUserList([switch]$t=$false){
@@ -831,13 +847,15 @@ function runModify([switch]$resistance,$actual){
         $mu++
     }
     w "4. $(if($upconf['tpk']){ 'Change team passphrase / create new team key' }else{ 'Set up the team passphrase (needed before keys can be created)' })" g
+    w '5. Settings and approved diamond scripts (form)' g
     w 'or "q" to quit.' g
-    while($select -notIn @(1,2,3,4,'q')){
+    while($select -notIn @(1,2,3,4,5,'q')){
         w "`n   Selection: " g -i
         $select = Read-Host
     }
     if($select -eq 'q'){ Return }
     if($select -eq 4){ confTeamMenu_ $actual; Return }
+    if($select -eq 5){ confForm_ $actual; Return }
     if($select -eq 3){
         foreach($tv in @('tr1','tr2','tr3','ta1','ta2','ta3')){
             try{
@@ -877,6 +895,414 @@ function runModify([switch]$resistance,$actual){
 }
 
 
+################################################################################################
+##                                CONFIG FORM
+##
+## One window for the settings and the approved diamond scripts (config menu option 5, or
+## diamondAudit -approve). The admin password, team passphrase and user/GPO tier lists keep
+## their own config menu options (1, 4 and 3).
+##
+## The config key 'apr' lists the approved diamond scripts as "NAME:SHA256,NAME:SHA256,..." (or
+## "none"); see aprParse_ and aprGate_ in validation.ps1 for how launches are checked.
+## Approval changes take effect right away. Setting changes close MACROSS (like upWrite does),
+## because settings are loaded and locked at startup.
+################################################################################################
+
+## Config keys the Settings tab never shows: reserved values, user access, the team key, and
+## the approvals (their own tab). dbg/bl0 are shown as the debug checkbox.
+function confFormSkip_(){ @('di1','di2','uac','bl0','dbg','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tpk','tsk','apr','dap') }
+
+function confForm_([string]$adminpw,[ValidateSet('settings','diamonds')][string]$tab='settings'){
+    if(-not $adminpw){ $adminpw = xEntry }
+    $h = if($adminpw){ confLoad_ $adminpw -raw }else{ $null }   ## -raw: no machine overrides, so they aren't saved into the config
+    if(-not $h){
+        try{ errLog WARN 'MACROSS.config' "Config form refused for $USR on $dyrl_HN0 (admin password)" -forward }catch{ }
+        w ' That password is not correct. Nothing was changed.' y; Return
+    }
+    ## Current settings, decoded
+    $cur = [ordered]@{}
+    foreach($k in @($h.Keys | Sort)){
+        if($k -in (confFormSkip_)){ Continue }
+        try{ gerwalk $h[$k]; $cur[$k] = "$dyrl_PT" }catch{ $cur[$k] = '' }
+    }
+    $dbg = $(try{ gerwalk $h['dbg']; "$dyrl_PT" -eq '1' }catch{ $false })
+    $old = aprParse_ (aprText_ $h)
+    w ' Checking the diamonds folder...' g
+    $rows = @(aprScan_ $old)
+
+    $r = @(confFormUi_ $cur $dbg $rows $old $tab) | ?{ $_ -is [hashtable] } | Select -Last 1   ## (ignore any stray output)
+    if($null -eq $r){ w ' Nothing was changed.' y; Return }
+
+    foreach($k in @($r.set.Keys)){ $h[$k] = gerwalk -e "$($r.set[$k])" }
+    $chg = aprDiff_ $old $r.apr
+    if($chg.Count){
+        $v = if($r.apr.Count){ (@($r.apr.Keys) | Sort | %{ "$($_):$($r.apr[$_])" }) -join ',' }else{ 'none' }
+        $h['apr'] = gerwalk -e $v
+    }
+    if($h.ContainsKey('dap')){ $h.Remove('dap') }      ## the old audit-only list, replaced by 'apr'
+    try{ confSave_ $h $adminpw }
+    catch{ w "`n The changes were NOT saved: $($_.Exception.Message)" r; Return }
+
+    foreach($k in @($r.set.Keys)){
+        if($k -ne 'bl0'){ try{ errLog INFO 'MACROSS.config' "Config $k was updated by $USR" }catch{ } }
+    }
+    foreach($c in $chg){
+        $x = $c -replace '^\S+ '
+        try{ errLog INFO 'MACROSS.diamondAudit' "Approved diamond list changed by $USR`: $c`tsha256=$(if($r.apr.Contains($x)){ $r.apr[$x] }else{ 'none' })" -forward }catch{ }
+    }
+    w "`n Saved: $($r.summary -join '; ')" g
+    if($r.set.Count){
+        ## Same as upWrite: the settings are locked in at startup, so start fresh
+        w "`n MACROSS loads its settings at startup, so it will close now. Run MACROSS.ps1 to start it again." y
+        w ' Hit ENTER to exit.' g; Read-Host | Out-Null
+        Remove-Variable dyrl_* -Force -Scope Global -ErrorAction SilentlyContinue
+        Exit
+    }
+    ## Approvals only: reload so this session uses the new list
+    Remove-Variable -Force dyrl_CONF,N_ -Scope Global -ErrorAction SilentlyContinue
+    startUp
+    w " $($r.apr.Count) diamond script(s) approved. Hit ENTER to continue." g
+    Read-Host | Out-Null
+}
+
+## The form itself. $cur = current settings (decoded, without confFormSkip_ keys), $dbg = debug
+## restriction on/off, $rows = aprScan_ rows, $old = current NAME -> SHA256 approvals.
+## Returns @{ set = changed settings (plaintext); apr = new approvals; summary = list } or $null
+## if cancelled. Nothing is saved here.
+function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings'){
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+    $st = @{ result = $null }       ## (event handlers can't assign this function's variables)
+    $title = 'MACROSS Configuration'
+    $main = @('cre','hrn','con','log','fwd')
+    $desc = @{
+        cre = @('Default python','Path to a preferred python.exe (diamonds with .lang "python0" use it), or "none"')
+        hrn = @('AI URL','Base URL of your AI service/API, or "none"')
+        con = @('Content path','Share/folder for content and enrichment files; "keep" = corefuncs\resources')
+        log = @('Logs folder','Where MACROSS writes its logs; "keep" = the default, "none" disables logging')
+        fwd = @('Log server','SIEM/log collector as <hostname|ip>:port, or "none"')
+    }
+    $mkLabel = {
+        param($parent,$text,$x,$y,$w,$h,$color='YELLOW',$font=$null)
+        $l = New-Object System.Windows.Forms.Label
+        $l.Location = New-Object System.Drawing.Point($x,$y)
+        $l.Size = New-Object System.Drawing.Size($w,$h)
+        $l.ForeColor = $color
+        if($font){ $l.Font = $font }
+        $l.Text = $text
+        $parent.Controls.Add($l)
+        $l
+    }
+    $mkButton = {
+        param($parent,$text,$x,$y,$w)
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = $text
+        $b.Location = New-Object System.Drawing.Point($x,$y)
+        $b.Size = New-Object System.Drawing.Size($w,30)
+        $b.ForeColor = 'YELLOW'
+        $b.BackColor = 'BLUE'
+        $parent.Controls.Add($b)
+        $b
+    }
+    $small = [System.Drawing.Font]::new('Consolas',8.25)
+
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = $title
+    $f.Font = [System.Drawing.Font]::new('Tahoma',9.5)
+    $f.ForeColor = 'WHITE'
+    $f.BackColor = 'BLACK'
+    $f.ClientSize = New-Object System.Drawing.Size(1310,640)
+    $f.FormBorderStyle = 'FixedDialog'
+    $f.MaximizeBox = $false
+    $f.StartPosition = 'CenterScreen'
+
+    $tabs = New-Object System.Windows.Forms.TabControl
+    $tabs.Location = New-Object System.Drawing.Point(10,8)
+    $tabs.Size = New-Object System.Drawing.Size(1290,582)
+    $f.Controls.Add($tabs)
+    $tSet = New-Object System.Windows.Forms.TabPage
+    $tSet.Text = 'Settings'
+    $tSet.BackColor = 'BLACK'
+    $tDia = New-Object System.Windows.Forms.TabPage
+    $tDia.Text = 'Diamond scripts'
+    $tDia.BackColor = 'BLACK'
+    $tabs.TabPages.Add($tSet)
+    $tabs.TabPages.Add($tDia)
+    if($tab -eq 'diamonds'){ $tabs.SelectedTab = $tDia }
+
+    ##############  Settings tab  ##############
+    [void](& $mkLabel $tSet ("Passwords, the team passphrase and the user/GPO tier lists are changed from the config menu (options 1, 4 and 3).`n" +
+        'Saving changed settings closes MACROSS: they are loaded at startup. "keep" restores a path''s default.') 6 6 1270 36 'YELLOW' $small)
+    $pnl = New-Object System.Windows.Forms.Panel
+    $pnl.Location = New-Object System.Drawing.Point(6,46)
+    $pnl.Size = New-Object System.Drawing.Size(1270,460)
+    $pnl.AutoScroll = $true
+    $tSet.Controls.Add($pnl)
+    $fields = New-Object System.Collections.ArrayList
+    $sy = @{ y = 6 }
+
+    $addRow = {
+        param($k,$kind)
+        $y = $sy.y
+        $fd = @{ key = $k; kind = $kind; keybox = $null; box = $null }
+        if($kind -eq 'new'){
+            [void](& $mkLabel $pnl 'New index:' 6 ($y + 3) 90 20)
+            $kb = New-Object System.Windows.Forms.TextBox
+            $kb.Location = New-Object System.Drawing.Point(100,$y)
+            $kb.Size = New-Object System.Drawing.Size(70,22)
+            $kb.MaxLength = 3
+            $kb.Font = [System.Drawing.Font]::new('Consolas',10)
+            $pnl.Controls.Add($kb)
+            $fd.keybox = $kb
+            $note = '3 lower-case letters/digits, then the value'
+        }
+        else{
+            $lt = if($desc[$k]){ "$($desc[$k][0]) ($k)" }else{ "Custom ($k)" }
+            [void](& $mkLabel $pnl $lt 6 ($y + 3) 175 20)
+            $note = if($desc[$k]){ $desc[$k][1] }else{ 'Custom configuration value (for your diamonds)' }
+        }
+        $tb = New-Object System.Windows.Forms.TextBox
+        $tb.Location = New-Object System.Drawing.Point(185,$y)
+        $tb.Size = New-Object System.Drawing.Size(560,22)
+        $tb.Font = [System.Drawing.Font]::new('Consolas',10)
+        if($kind -ne 'new'){ $tb.Text = "$($cur[$k])" }
+        $pnl.Controls.Add($tb)
+        $fd.box = $tb
+        [void](& $mkLabel $pnl $note 755 ($y + 4) 480 18 'SILVER' $small)
+        [void]$fields.Add($fd)
+        $sy.y = $y + 32
+        $tb
+    }
+    foreach($k in $main){ [void](& $addRow $k 'text') }
+    $cb = New-Object System.Windows.Forms.CheckBox
+    $cb.Location = New-Object System.Drawing.Point(185,$sy.y)
+    $cb.Size = New-Object System.Drawing.Size(560,24)
+    $cb.ForeColor = 'YELLOW'
+    $cb.Text = 'Restrict full debugging access with admin password'
+    $cb.Checked = $dbg
+    $pnl.Controls.Add($cb)
+    [void](& $mkLabel $pnl 'Debugging (dbg)' 6 ($sy.y + 3) 175 20)
+    [void]$fields.Add(@{ key = 'dbg'; kind = 'check'; box = $cb })
+    $sy.y += 36
+    foreach($k in @($cur.Keys)){ if($k -notIn $main){ [void](& $addRow $k 'text') } }
+
+    $bNew = & $mkButton $tSet 'Add setting' 6 514 130
+    $bNew.Add_Click({
+        $pnl.AutoScrollPosition = New-Object System.Drawing.Point(0,0)    ## (rows are placed from the top)
+        $tb = & $addRow '' 'new'
+        $fields[$fields.Count - 1].keybox.Focus()
+        $pnl.ScrollControlIntoView($tb)
+    })
+
+    ##############  Diamond scripts tab  ##############
+    [void](& $mkLabel $tDia ("Check 'Approve' to allow a script; its approved hash must match the file. Unapproved python that can reach protected`n" +
+        "functions (Protected = yes, shown in red) is refused at launch; other unapproved scripts run, but are logged.`n" +
+        'Review the code before approving it ("View code"). Approval changes apply as soon as you SAVE.') 6 6 1270 46 'YELLOW' ([System.Drawing.Font]::new('Consolas',9)))
+
+    $g = New-Object System.Windows.Forms.DataGridView
+    $g.Location = New-Object System.Drawing.Point(6,56)
+    $g.Size = New-Object System.Drawing.Size(1270,400)
+    $g.AllowUserToAddRows = $false
+    $g.AllowUserToDeleteRows = $false
+    $g.AllowUserToResizeRows = $false
+    $g.RowHeadersVisible = $false
+    $g.SelectionMode = 'FullRowSelect'
+    $g.MultiSelect = $true
+    $g.BackgroundColor = 'BLACK'
+    $g.GridColor = 'DIMGRAY'
+    $g.BorderStyle = 'None'
+    $g.EnableHeadersVisualStyles = $false
+    $g.ColumnHeadersDefaultCellStyle.BackColor = 'NAVY'
+    $g.ColumnHeadersDefaultCellStyle.ForeColor = 'YELLOW'
+    $g.ColumnHeadersHeightSizeMode = 'AutoSize'
+    $g.DefaultCellStyle.BackColor = 'BLACK'
+    $g.DefaultCellStyle.ForeColor = 'WHITE'
+    $g.DefaultCellStyle.SelectionBackColor = 'DARKSLATEBLUE'
+    $g.DefaultCellStyle.SelectionForeColor = 'WHITE'
+    $g.ShowCellToolTips = $true
+    $tDia.Controls.Add($g)
+
+    $ca = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
+    $ca.Name = 'ok'; $ca.HeaderText = 'Approve'; $ca.Width = 65; $ca.SortMode = 'NotSortable'
+    [void]$g.Columns.Add($ca)
+    foreach($c in @(@('name','Diamond',150,$false),@('lang','Type',85,$true),@('status','Status',100,$true),
+                    @('prot','Protected',75,$true),@('apr','Approved SHA256',385,$false),@('cur','Current SHA256 (file)',385,$true))){
+        $col = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
+        $col.Name = $c[0]; $col.HeaderText = $c[1]; $col.Width = $c[2]; $col.ReadOnly = $c[3]
+        $col.SortMode = 'NotSortable'
+        if($c[0] -in @('apr','cur')){ $col.DefaultCellStyle.Font = $small }
+        [void]$g.Columns.Add($col)
+    }
+
+    ## Status and colors from the row's current values
+    $status = {
+        param($row)
+        $ok = [bool]$row.Cells['ok'].Value
+        $a = "$($row.Cells['apr'].Value)".Trim()
+        $c = "$($row.Cells['cur'].Value)"
+        $blocked = "$($row.Cells['lang'].Value)" -eq 'python' -and "$($row.Cells['prot'].Value)" -eq 'yes'
+        if($row.Tag){
+            if(-not $c){ $s = 'unreadable'; $fc = 'ORANGE' }
+            elseif($ok -and $a -eq $c){ $s = 'approved'; $fc = 'LIGHTGREEN'; $blocked = $false }
+            elseif($ok){ $s = 'CHANGED'; $fc = 'ORANGE' }
+            else{ $s = 'not approved'; $fc = 'ORANGE' }
+            if($blocked){ $fc = 'TOMATO' }
+        }
+        elseif($ok){ $s = 'no file'; $fc = 'SILVER' }
+        else{ $s = 'removed'; $fc = 'GRAY' }
+        $row.Cells['status'].Value = $s
+        $row.Cells['status'].Style.ForeColor = $fc
+        $row.Cells['name'].Style.ForeColor = $fc
+    }
+
+    foreach($r in $rows){
+        $row = $g.Rows[$g.Rows.Add()]
+        $row.Tag = $r.Path                  ## $null when the file is missing
+        $row.Cells['ok'].Value = [bool]$r.Approved
+        $row.Cells['name'].Value = "$($r.Name)"
+        $row.Cells['name'].ReadOnly = [bool]$r.Path
+        $row.Cells['lang'].Value = "$($r.Lang)"
+        $row.Cells['prot'].Value = $(if($null -eq $r.Protect){ '' }elseif($r.Protect){ 'yes' }else{ 'no' })
+        if(@($r.Why).Count){ $row.Cells['prot'].ToolTipText = (@($r.Why) -join "`n") }
+        $row.Cells['apr'].Value = "$($r.Approved)"
+        $row.Cells['cur'].Value = "$($r.SHA256)"
+        & $status $row
+    }
+
+    $tip = & $mkLabel $tDia '' 6 460 1270 48 'SILVER' $small
+
+    ## Checkboxes only report a change once the edit is committed
+    $g.Add_CurrentCellDirtyStateChanged({
+        if($g.IsCurrentCellDirty -and $g.CurrentCell -is [System.Windows.Forms.DataGridViewCheckBoxCell]){
+            [void]$g.CommitEdit('CurrentCellChange')
+        }
+    })
+    $g.Add_CellValueChanged({
+        param($s,$e)
+        if($e.RowIndex -lt 0){ Return }
+        $row = $g.Rows[$e.RowIndex]
+        ## Approving a file with no approved hash yet approves its current contents
+        if($g.Columns[$e.ColumnIndex].Name -eq 'ok' -and [bool]$row.Cells['ok'].Value -and
+           -not "$($row.Cells['apr'].Value)".Trim() -and "$($row.Cells['cur'].Value)"){
+            $row.Cells['apr'].Value = "$($row.Cells['cur'].Value)"
+        }
+        & $status $row
+    })
+    ## Show pyscan's reasons for the selected row
+    $g.Add_SelectionChanged({
+        $row = $g.CurrentRow
+        if(-not $row){ $tip.Text = ''; Return }
+        $why = "$($row.Cells['prot'].ToolTipText)"
+        $where = if($row.Tag){ "$($row.Tag)" }else{ 'No file in the diamonds folder.' }
+        if($why){ $tip.Text = "$where`nProtected because: $($why -replace "`n",' | ')" }
+        else{ $tip.Text = $where }
+    })
+
+    $bUse = & $mkButton $tDia 'Use current hash' 6 514 150
+    $bAdd = & $mkButton $tDia 'Add entry' 166 514 110
+    $bDel = & $mkButton $tDia 'Remove selected' 286 514 140
+    $bView = & $mkButton $tDia 'View code' 436 514 110
+
+    ## Approve the selected files as they are now
+    $bUse.Add_Click({
+        foreach($row in @($g.SelectedRows)){
+            $c = "$($row.Cells['cur'].Value)"
+            if($row.Tag -and $c){ $row.Cells['apr'].Value = $c; $row.Cells['ok'].Value = $true }
+        }
+    })
+    ## A hand-entered approval (e.g. a script that will be copied in later)
+    $bAdd.Add_Click({
+        $row = $g.Rows[$g.Rows.Add()]
+        $row.Tag = $null
+        $row.Cells['ok'].Value = $true
+        $row.Cells['prot'].Value = ''
+        & $status $row
+        $g.ClearSelection()
+        $g.CurrentCell = $row.Cells['name']
+        [void]$g.BeginEdit($true)
+    })
+    ## Unapprove the selected rows (hand-entered rows that were never saved are dropped)
+    $bDel.Add_Click({
+        foreach($row in @($g.SelectedRows)){
+            $nm = "$($row.Cells['name'].Value)".Trim()
+            if(-not $row.Tag -and -not ($nm -and $old.Contains($nm))){ $g.Rows.Remove($row) }
+            else{ $row.Cells['ok'].Value = $false }
+        }
+    })
+    $bView.Add_Click({
+        $row = $g.CurrentRow
+        if($row -and $row.Tag){ Start-Process notepad.exe -ArgumentList "`"$($row.Tag)`"" }
+    })
+
+    ##############  Save / cancel  ##############
+    $bSave = & $mkButton $f 'SAVE' 1050 600 120
+    $bCancel = & $mkButton $f 'CANCEL' 1180 600 120
+    $bCancel.Add_Click({ $f.Close() })
+    $bSave.Add_Click({
+        [void]$g.EndEdit()
+        $bad = mkList
+        $sum = mkList
+
+        ## Settings
+        $set = @{}
+        foreach($fd in $fields){
+            if($fd.kind -eq 'check'){
+                if($fd.box.Checked -ne $dbg){
+                    $d = if($fd.box.Checked){ returnDefault dbg }else{ returnDefault -b }
+                    $set['dbg'] = [string]$d[1]; $set['bl0'] = [string]$d[0]
+                    [void]$sum.Add("debug restriction $(if($fd.box.Checked){ 'on' }else{ 'off' })")
+                }
+                Continue
+            }
+            $k = if($fd.kind -eq 'new'){ "$($fd.keybox.Text)".Trim() }else{ $fd.key }
+            $v = "$($fd.box.Text)".Trim()
+            if($fd.kind -eq 'new'){
+                if(-not $k -and -not $v){ Continue }        ## unused new row
+                if($k -cnotMatch '^[a-z0-9]{3}$'){ [void]$bad.Add("'$k': a setting's index must be 3 lower-case letters or digits"); Continue }
+                if($k -in (confFormSkip_) -or $k -in $main -or $cur.Contains($k) -or $set.ContainsKey($k)){ [void]$bad.Add("'$k' is already used"); Continue }
+            }
+            if($v -eq 'keep' -and $k -in $main){ $v = [string](returnDefault $k) }
+            if($v -eq ''){ [void]$bad.Add("$k`: enter a value (or `"none`")"); Continue }
+            if($k -eq 'fwd' -and $v -ne 'none' -and $v -notMatch '^[\w\.\-]+:\d{1,5}$'){
+                [void]$bad.Add('Log server must be <hostname|ip>:port (e.g. siem.corp.local:514), or "none"'); Continue
+            }
+            if($fd.kind -eq 'new' -or $v -cne "$($cur[$k])"){ $set[$k] = $v; [void]$sum.Add("$k = $v") }
+        }
+
+        ## Approvals
+        $new = [ordered]@{}
+        foreach($row in $g.Rows){
+            if(-not [bool]$row.Cells['ok'].Value){ Continue }
+            $n = "$($row.Cells['name'].Value)".Trim()
+            $a = "$($row.Cells['apr'].Value)".Trim()
+            if($n -notMatch '^[\w\.\-]+$'){ [void]$bad.Add("'$n': diamond names can only use letters, numbers, '.', '-' and '_'"); Continue }
+            if($a -notMatch '^[0-9a-fA-F]{64}$'){ [void]$bad.Add("$n`: the approved SHA256 must be 64 hexadecimal characters"); Continue }
+            if($new.Contains($n)){ [void]$bad.Add("$n is listed more than once"); Continue }
+            $new[$n] = $a.ToUpper()
+        }
+        foreach($c in (aprDiff_ $old $new)){ [void]$sum.Add("$c (diamond)") }
+
+        if($bad.Count){
+            [void][System.Windows.Forms.MessageBox]::Show(($bad -join "`n"),$title,'OK','Warning')
+            Return
+        }
+        if(-not $sum.Count){
+            [void][System.Windows.Forms.MessageBox]::Show('There are no changes to save.',$title,'OK','Information')
+            Return
+        }
+        $msg = "Save these changes to the MACROSS config?`n`n$($sum -join "`n")"
+        if($set.Count){ $msg += "`n`nMACROSS will close after saving, to load the new settings." }
+        $q = [System.Windows.Forms.MessageBox]::Show($msg,$title,'YesNo','Question')
+        if("$q" -ne 'Yes'){ Return }
+        $st.result = @{ set = $set; apr = $new; summary = @($sum) }
+        $f.Close()
+    })
+
+    [void]$f.ShowDialog()
+    $f.Dispose()
+    Return $st.result
+}
 
 ################################################################################################
 ##                                CONFIG PROTECTION v2
@@ -1279,7 +1705,7 @@ function confOverrides_([hashtable]$h){
     try{
         $o = Get-Content -Raw $p.overrides | ConvertFrom-Json
         foreach($pr in $o.PSObject.Properties){
-            if($pr.Name -in @('di1','di2','uac','bl0','dbg','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tpk','tsk')){ Continue }
+            if($pr.Name -in @('di1','di2','uac','bl0','dbg','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tpk','tsk','apr')){ Continue }
             $h[$pr.Name] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($pr.Value)"))
         }
     }
@@ -1288,7 +1714,8 @@ function confOverrides_([hashtable]$h){
 
 ## Load the settings (used by startUp). With $password, only the admin password slot is tried
 ## (that is how the config menu verifies the admin password). Returns a hashtable or $null.
-function confLoad_([string]$password){
+## -raw skips this computer's overrides (for code that saves the result back, e.g. confForm_).
+function confLoad_([string]$password,[switch]$raw){
     $p = confPaths_
     $src = $null; $file = $null
     if($p.central){
@@ -1376,13 +1803,13 @@ function confLoad_([string]$password){
     }
     finally{ kngWipe_ $dek }
     $Global:dyrl_CONFSRC = "$src ($file)"
-    confOverrides_ $h
+    if(-not $raw){ confOverrides_ $h }
     Return $h
 }
 
 ## Save the settings: -n admin password, -c settings joined with @@@ (as built by
 ## runStart/runModify). MACROSS exits afterwards so the new settings load cleanly.
-function upWrite($n,$conf,[switch]$fin,$oldpass=$null){
+function upWrite($n,$conf,[switch]$fin,$oldpass=$null,[switch]$pins){
     gerwalk QEBA; $sep = $dyrl_PT
     $h = @{}
     foreach($c in ("$conf" -split [regex]::Escape($sep))){ if($c.Length -ge 3){ $h[$c.Substring(0,3)] = $c.Substring(3) } }
@@ -1393,6 +1820,7 @@ function upWrite($n,$conf,[switch]$fin,$oldpass=$null){
         Return
     }
     w "`n`n Setup is complete. Run the MACROSS.ps1 script to start MACROSS.`n" g
+    if($pins){ pyPinNote_; w '' }       ## (initial setup) the python checker hashes for validation.ps1
     Remove-Variable dyrl_* -Force -Scope Global
     Exit
 }
