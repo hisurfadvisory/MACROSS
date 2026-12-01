@@ -1772,6 +1772,9 @@ function startUp([switch]$init=$false,$refresh=$null,$new){
         lockIn -n N_ -v $di
         gerwalk $dyrl_CONF.dbg
         if(! $dyrl_BLD ){ lockIn -n dyrl_BLD -v "$([bool][int]$dyrl_PT)" }
+        ## Strict python checks (config key 'str'; see aprGate_): unapproved python that can reach protected
+        ## functions is only refused when this is $true. Set once per session, like dyrl_BLD
+        if($null -eq $Global:dyrl_STRICT){ lockIn -n dyrl_STRICT -v ([bool](confStrict_ $dyrl_CONF)) }
         ## Approved diamond scripts (config key 'apr', see aprParse_). Rebuilt with every config load
         ## (varCleanup drops the config at each menu loop), so the read-only copy is removed first.
         ## Configs from before 'apr' existed count as "none".
