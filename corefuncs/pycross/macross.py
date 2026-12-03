@@ -771,6 +771,10 @@ def _kawamoriOwn(name: str, ask: str = None, replace: bool = False):
             return res
         if "KAWAMORI_NOT_SAVED" not in res:      ## (kawamori has already logged why)
             w(f" Your saved '{name}' value could not be used, so it needs to be entered again.","y")
+            ## same text as kngOwnHint_ in kawamoriNG.ps1
+            w(" This usually means your Windows profile was reset or recreated, or you're on a different or rebuilt"
+              " computer (personal values are locked to your account's profile). MACROSS config changes and key"
+              " rotations don't affect them.","y")
     prompt = ask or f"Paste your value for '{name}' (it will be protected for your account only)"
     w(f" {prompt}","c")
     con = _conState()
