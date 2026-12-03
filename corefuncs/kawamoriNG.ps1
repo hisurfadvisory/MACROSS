@@ -488,7 +488,7 @@ function kngTryPass_($key,[byte[]]$pw){
 
 
 ################################################################
-## Team key: created by the MACROSS admin at setup (or config menu option 4).
+## Team key: created by the MACROSS admin at setup (or the config form's Security tab).
 ## The public half (config 'tpk') lets ANYONE create keys with a recovery slot, without
 ## knowing the team passphrase. The private half (config 'tsk') is locked with the team
 ## passphrase (PBKDF2) and is only needed for enrollment and recovery.
@@ -622,14 +622,20 @@ function kngUnlock_($key,$dirs,[switch]$silent,[ref]$how,[ref]$passcache,[switch
             ,$dek; Return
         }
     }
+    ## A rotation removes every enrollment: say when it happened, so formerly enrolled users know why
+    $rn = kngRotatedNote_ $key
+    $rlog = if($key.rotated){ "key last rotated $(kngDate_ $key.rotated) by $($key.rotatedBy)" }else{ $null }
     if($silent){
-        summary_ WARN 'Access failed (no prompt allowed)'
         $reason = if($why.Count){ " ($($why -join '; '))" }else{ '' }
-        throw "Key $($key.id) is not available to $(kngMyName_)$reason. Enroll from the MACROSS menu ('enroll')."
+        if($rlog){ [void]$why.Add($rlog) }
+        summary_ WARN 'Access failed (no prompt allowed)'
+        throw "Key $($key.id) is not available to $(kngMyName_)$reason. $(if($rn){ $rn }else{ "Enroll from the MACROSS menu ('enroll')." })"
     }
 
     kngSay_ "$(kngMyName_) is not enrolled for key $($key.id) on this computer." Yellow
     foreach($y in $why){ kngSay_ "  ($y)" DarkGray }
+    if($rn){ kngSay_ $rn Yellow }
+    if($rlog){ [void]$why.Add($rlog) }
     $wrong = 0
     for($i = 1; $i -le 3; $i++){
         $pw = kngReadPass_ "Team passphrase for $($key.id) (attempt $i of 3, ENTER to cancel)"
@@ -648,6 +654,23 @@ function kngUnlock_($key,$dirs,[switch]$silent,[ref]$how,[ref]$passcache,[switch
     if($wrong -ge 3){ summary_ ERROR 'Access failed: 3 wrong passphrase attempts' $wrong }
     else{ summary_ WARN 'Access failed: passphrase entry cancelled' $wrong }
     throw "Could not unlock key $($key.id)."
+}
+
+## For an account that can't open a key that was rotated (kngRewrapOne_ -rotate stamps 'rotated'
+## and 'rotatedBy'): rotation deletes every enrollment, so a formerly enrolled account must enroll
+## again. $null if the key was never rotated.
+function kngRotatedNote_($key){
+    if(-not $key.rotated){ Return $null }
+    $by = if($key.rotatedBy){ " by $($key.rotatedBy)" }else{ '' }
+    Return ("This key was rotated on $(kngDate_ $key.rotated)$by (its access list changed), which removed every " +
+        "enrollment made before then. If this account was enrolled, enroll again: type 'enroll' in the MACROSS main menu.")
+}
+## Plain-language reason a personal (-own) value stops opening. Personal values are locked to the
+## account's own Windows profile; MACROSS config changes and key rotations never touch them.
+## (macross.py's _kawamoriOwn shows the same text.)
+function kngOwnHint_(){
+    "This usually means your Windows profile was reset or recreated, or you're on a different or rebuilt computer " +
+    "(personal values are locked to your account's profile). MACROSS config changes and key rotations don't affect them."
 }
 
 ## Save a per-account DPAPI enrollment next to the key (or locally if that folder is read-only)
@@ -696,11 +719,73 @@ function kngGrant_($key,[byte[]]$dek,[int[]]$tiers,[string[]]$principals,[int]$p
     if($note){ $dom = @() }     ## nobody actually got domain access
     $got = @($dom | %{ $_.sid })
     $pending = @($who | ?{ $_.kind -ne 'domain' -or $got -notcontains $_.sid } | %{ [pscustomobject][ordered]@{ name=$_.name; sid=$_.sid } })
-    Return [pscustomobject]@{ slots=@($slots); pending=$pending; note=$note; domain=$dom; failed=$failed }
+    Return [pscustomobject]@{ slots=@($slots); pending=$pending; note=$note; domain=$dom; failed=$failed; who=$who }
+}
+
+## Every group SID of a domain account (AD tokenGroups: nested groups included), or $null if
+## it can't be read (not domain-joined, no domain controller, deleted account). Uses ADSI,
+## which ships with Windows (no RSAT needed).
+function kngTokenGroups_([string]$sid){
+    try{
+        $u = [adsi]"LDAP://<SID=$sid>"
+        $u.RefreshCache([string[]]@('tokenGroups'))
+        $g = @($u.Properties['tokenGroups'] | %{ (New-Object Security.Principal.SecurityIdentifier($_,0)).Value })
+        Return ,$g
+    }
+    catch{ Return $null }
+}
+## After a rewrap: delete the enrollment files (<id>.<SID>.slot) of accounts this key no longer
+## grants to. $who = the key's principals (kngPrincipals_, from kngGrant_). An enrollment is kept
+## when its account is one of $who, is a member of one of $who's groups, or is a local/non-AD
+## account named like a local/pending entry in the tier lists (their SIDs differ per computer).
+## A domain account whose groups can't be read is kept and reported (can't tell); one that no
+## longer exists is removed. Only folders this computer can reach are checked; enrollments saved
+## in other computers' local kawa folders are only cut off by -rotate.
+## Returns @{ removed = names; unchecked = names }
+function kngPrune_($key,$dirs,$who){
+    $rm = New-Object System.Collections.ArrayList
+    $un = New-Object System.Collections.ArrayList
+    if($key.own){ Return [pscustomobject]@{ removed=@(); unchecked=@() } }
+    $ok = @{}; $doms = @{}; $locals = @{}
+    foreach($p in @($who)){
+        if($p.sid){ $ok[$p.sid] = $true }
+        if($p.kind -eq 'domain' -and $p.sid){
+            try{ $doms[(New-Object Security.Principal.SecurityIdentifier($p.sid)).AccountDomainSid.Value] = $true }catch{ }
+        }
+        else{ $locals[("$($p.name)" -split '\\')[-1].ToLower()] = $true }
+    }
+    $md = kngMachineDomain_
+    $look = @(@($dirs) + @(Split-Path $key._file) | Select-Object -Unique)
+    $ents = kngEnrollments_ $look
+    if(-not $ents.ContainsKey($key.id)){ Return [pscustomobject]@{ removed=@(); unchecked=@() } }
+    foreach($e in @($ents[$key.id].Values)){
+        if($ok.ContainsKey($e.sid)){ Continue }
+        $so = try{ New-Object Security.Principal.SecurityIdentifier($e.sid) }catch{ $null }
+        $sd = if($so -and $so.AccountDomainSid){ $so.AccountDomainSid.Value }else{ $null }
+        $exists = try{ [void]$so.Translate([Security.Principal.NTAccount]); $true }catch{ $false }
+        $isDom = $sd -and ($doms.ContainsKey($sd) -or ($exists -and $sd -ne $md))
+        if($isDom){
+            $tg = kngTokenGroups_ $e.sid
+            if($null -eq $tg){
+                if($exists){ [void]$un.Add("$($e.name)"); Continue }   ## can't read its groups: keep
+            }
+            elseif(@($tg | ?{ $ok.ContainsKey($_) }).Count){ Continue }
+        }
+        elseif($locals.ContainsKey(("$($e.name)" -split '\\')[-1].ToLower())){ Continue }
+        ## not allowed any more: remove every copy of this account's enrollment
+        foreach($d in $look){
+            $sc = kngSidecar_ $key $d $e.sid
+            if(Test-Path -LiteralPath $sc -PathType Leaf){ Remove-Item -LiteralPath $sc -Force -ErrorAction SilentlyContinue }
+        }
+        [void]$rm.Add("$($e.name)")
+        kngLog_ INFO "Key $($key.id): removed the enrollment of $($e.name) [$($e.sid)] (no longer in the key's tiers/groups), by $(kngMyName_)"
+    }
+    Return [pscustomobject]@{ removed=@($rm); unchecked=@($un) }
 }
 
 ## Re-grant access to one key from the tier lists/groups. -rotate also replaces the key's data
-## key, which cuts off every enrollment. Returns kngGrant_'s report.
+## key, which cuts off every enrollment; without it, enrollments of accounts that are no longer
+## in the key's tiers/groups are deleted (kngPrune_). Returns kngGrant_'s report (+ .pruned).
 ## $progress = id of the caller's progress bar (domain slots are shown under it)
 function kngRewrapOne_($key,$dirs,[string]$klocal,[int[]]$rt,[string[]]$rp,[switch]$rotate,[ref]$passcache,[int]$progress=-1){
     $dek = kngUnlock_ $key $dirs -passcache $passcache
@@ -711,6 +796,9 @@ function kngRewrapOne_($key,$dirs,[string]$klocal,[int[]]$rt,[string[]]$rp,[swit
             $dek = kngRandom_ 32
             $key.data = kngSeal_ $dek $pt (kngAad_ $key 'data')
             kngWipe_ $pt
+            ## when/who, for the notice formerly enrolled accounts see (kngRotatedNote_)
+            $key | Add-Member -NotePropertyName rotated -NotePropertyValue (Get-Date -Format 's') -Force
+            $key | Add-Member -NotePropertyName rotatedBy -NotePropertyValue (kngMyName_) -Force
         }
         $g = kngGrant_ $key $dek $rt $rp $progress
         $key | Add-Member -NotePropertyName tiers -NotePropertyValue @($rt) -Force
@@ -722,6 +810,7 @@ function kngRewrapOne_($key,$dirs,[string]$klocal,[int[]]$rt,[string[]]$rp,[swit
                 if(Test-Path $d){ Get-ChildItem -File -Path $d -Filter "$($key.id).*.slot" | Remove-Item -Force -ErrorAction SilentlyContinue }
             }
         }
+        else{ $g | Add-Member -NotePropertyName pruned -NotePropertyValue (kngPrune_ $key $dirs $g.who) -Force }
         if(-not (kngCoversMe_ $g)){ [void](kngEnrollMe_ $key $dek $klocal) }
     }
     finally{ kngWipe_ $dek }
@@ -738,6 +827,10 @@ function kngReport_($g){
         kngLog_ WARN "Domain slot failed for: $(($g.failed | %{ "$($_.name) [$($_.sid)] $($_.why)" }) -join '; ')"
     }
     if($g.pending.Count){ kngSay_ "Need to enroll (passphrase): $(($g.pending | %{ $_.name }) -join ', ')" Cyan }
+    if($g.pruned){
+        if($g.pruned.removed.Count){ kngSay_ "Removed enrollments (no longer in this key's tiers/groups): $($g.pruned.removed -join ', ')" Yellow }
+        if($g.pruned.unchecked.Count){ kngSay_ "Kept (couldn't read their AD groups; use -rotate to be sure): $($g.pruned.unchecked -join ', ')" Yellow }
+    }
 }
 function kngSecretInput_([string]$title,[string]$ask='Paste the value to protect (API key, token, password...):'){
     if(Get-Command getBlox -ErrorAction SilentlyContinue){
@@ -929,6 +1022,7 @@ function kngInfoMd_($key,$dirs,[string]$kshare){
     & $add "| Created by | $(kngMd_ (kngCreator_ $key)) |"
     & $add "| Created | $created |"
     & $add "| Tiers | $(if($key.tiers){ kngMd_ (@($key.tiers) -join ', ') }else{ '(not recorded)' }) |"
+    & $add "| Last rotated | $(if($key.rotated){ "$(kngDate_ $key.rotated)$(if($key.rotatedBy){ " by $(kngMd_ $key.rotatedBy)" })" }else{ 'never' }) |"
     & $add "| Recovery | $(kngRecovery_ $key) |"
     & $add "| Your access | $you |"
     & $add ''
@@ -1065,7 +1159,7 @@ function kawamori(){   #mp
       -The team passphrase also recovers a key if everything else fails, so keep
        it somewhere safe; anyone with it can read the keys.
       -The team passphrase is set by the MACROSS admin during setup (or main menu >
-       config > 4), which creates a team key. Keys are created with the team key, so
+       config > Security tab), which creates a team key. Keys are created with the team key, so
        whoever creates a key never chooses or needs to know the passphrase. Changing
        the team passphrase there doesn't require updating any keys; creating a NEW
        team key does (kawamori all -rewrap).
@@ -1084,7 +1178,9 @@ function kawamori(){   #mp
                   folder ($dyrl_CONTENT\kawa; personal -own files are skipped).
                   The recovery slot is rebuilt from the current team key, so no
                   passphrase is needed when your account can already open the
-                  keys. Add -rotate to replace each key's internal data key, which
+                  keys. Enrollments of accounts that are no longer in the key's
+                  tiers/groups are deleted (only the ones in folders this computer
+                  can reach). Add -rotate to replace each key's internal data key, which
                   cuts off every existing enrollment (to also cut off anyone who
                   knew the team passphrase, create a new team key first).
       -u          replace the protected value, keeping everyone's access
@@ -1223,10 +1319,11 @@ function kawamori(){   #mp
                 $m = $_.Exception.Message -replace " Enroll from the MACROSS menu \('enroll'\)\.$"
                 if($silent){
                     kngLog_ WARN "Personal key '$cid' could not be unlocked (no prompt allowed). file=$file $(kngWho_) reasons: $m"
-                    throw "Your saved '$cid' value could not be unlocked: $m"
+                    throw "Your saved '$cid' value could not be unlocked: $m $(kngOwnHint_)"
                 }
                 kngLog_ INFO "Personal key '$cid' could not be unlocked; asking the user to enter it again. file=$file $(kngWho_) reasons: $m"
                 kngSay_ "Your saved '$cid' value could not be unlocked, so it needs to be entered again." Yellow
+                kngSay_ (kngOwnHint_) Yellow
                 kngSay_ "  ($m)" DarkGray
             }
         }
@@ -1278,7 +1375,7 @@ function kawamori(){   #mp
         ## The recovery slot uses the team key set up by the MACROSS admin, so whoever creates a
         ## key never chooses (or needs to know) the team passphrase.
         if(-not (kngTeamPub_)){
-            throw 'No team passphrase has been set up yet, so keys can''t be created. Ask the MACROSS admin to set one: main menu > config > 4.'
+            throw 'No team passphrase has been set up yet, so keys can''t be created. Ask the MACROSS admin to set one: main menu > config > Security tab.'
         }
         $dek = kngRandom_ 32
         $pt = kngUtf8_ $value; Remove-Variable value
@@ -1370,11 +1467,11 @@ function kawamori(){   #mp
 
         ## Each key's recovery slot is rebuilt from the team key; no passphrase questions
         if(-not (kngTeamPub_)){
-            throw 'No team passphrase has been set up yet, so keys can''t be re-granted. Ask the MACROSS admin to set one: main menu > config > 4.'
+            throw 'No team passphrase has been set up yet, so keys can''t be re-granted. Ask the MACROSS admin to set one: main menu > config > Security tab.'
         }
         if($rotate){
             kngSay_ "Rotating replaces each key's data key: enrolled accounts must enroll again." Yellow
-            kngSay_ 'To also cut off anyone who knew the team passphrase, replace the team key first (config > 4).' Yellow
+            kngSay_ 'To also cut off anyone who knew the team passphrase, replace the team key first (config > Security tab).' Yellow
         }
 
         $pc = $null; $ok = 0; $bad = New-Object System.Collections.ArrayList
