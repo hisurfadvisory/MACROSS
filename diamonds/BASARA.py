@@ -19,15 +19,6 @@ from macross import macross
 ## In the debug menu, just type "python" and you can manually import macross in a python shell
 ## to view all its functions.
 
-## In addition to macross, this environment provides these extra libraries*:
-##  numpy, pandas, pypdf, pdfplumber, beautifulsoup, paramiko
-
-## *tkinter is not available; you need to use system python for that library.
-
-
-
-
-
 
 
 ## When users enter "help" in the main menu with their script selection, your script should be
