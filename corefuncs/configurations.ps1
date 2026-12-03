@@ -11,10 +11,10 @@ $pa0_ = @{
 $pa0_.keys | %{
     gerwalk $pa0_.$_
     Set-Variable -Name $_ -Value $dyrl_PT
-}; rv $pa0_
+}; rv pa0_
 
 ## Every user account in an AD group, including members of nested groups, as samAccountNames
-## for confirmUsers to (de)select. Needs the RSAT ActiveDirectory module. The names are stored
+## for the config form's Access tab (GPO lookups). Needs the RSAT ActiveDirectory module. The names are stored
 ## without a domain (setUser matches them to the bare acct name); kngResolve_ adds the domain
 ## when it looks up their SIDs.
 function findUsers($gpnm){
@@ -33,396 +33,32 @@ function findUsers($gpnm){
     if($l.Count -lt 1){ Return $null }
     Return @($l | Sort -Unique)
 }
-## With -checked, only those names start checked (everyone else unchecked); -stale names are
-## highlighted as current tier members that are no longer in the tier's GPO (-gpo).
-function confirmUsers($ulist,[string]$utype,[int]$tier,$checked=$null,$stale=@(),[string]$gpo){
-    $ulist = @($ulist)      ## a one-member group arrives as a plain string; [$i] would index its characters
-    $ucount = $ulist.count
 
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -AssemblyName System.Drawing
+## The six tier lists (config keys), in display order
+function confTierKeys_(){ @('tr1','tr2','tr3','ta1','ta2','ta3') }
+function confTierLabel_([string]$k){ "Tier $($k.Substring(2)) $(if($k -like 'ta*'){ 'admins' }else{ 'users' })" }
 
-    $form = New-Object System.Windows.Forms.Form
-    $form.Text = "Select/deselect from $ucount Tier-$tier $utype`s"
-    $form.Size = New-Object System.Drawing.Size(500,500)
-    $form.StartPosition = 'CenterScreen'
-
-    $okButton = New-Object System.Windows.Forms.Button
-    $okButton.Location = New-Object System.Drawing.Point(10,430)
-    $okButton.Size = New-Object System.Drawing.Size(75,23)
-    $okButton.Text = 'OK'
-    $okButton.DialogResult = [System.Windows.Forms.DialogResult]::OK
-    $form.AcceptButton = $okButton
-    $form.Controls.Add($okButton)
-
-    $cancelButton = New-Object System.Windows.Forms.Button
-    $cancelButton.Location = New-Object System.Drawing.Point(85,430)
-    $cancelButton.Size = New-Object System.Drawing.Size(75,23)
-    $cancelButton.Text = 'Cancel'
-    $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
-    $form.CancelButton = $cancelButton
-    $form.Controls.Add($cancelButton)
-
-    $checkedlist = New-Object System.Windows.Forms.ListView
-    $checkedlist.CheckBoxes = $true
-    $checkedlist.Location = New-Object System.Drawing.Point(10,40)
-    $checkedlist.Size = New-Object System.Drawing.Size(465,355)
-    $checkedlist.Scrollable = $true
-    $checkedlist.TabIndex = 0
-    $checkedlist.Alignment = "Left"
-    $checkedlist.View = "List"
-    $checkedlist.ShowItemToolTips = $True
-    $checkedlist.HideSelection = $false
-    for($i = 0; $i -lt $ucount; $i++){
-        [void]$checkedlist.Items.Add("$($ulist[$i])")
-        [void]$checkedlist.Items[$i].SubItems.Add([string]$ulist[$i])
+## Per-tier values in one config key: 'tgp' (each tier's GPO, so the form can re-pull its members)
+## and 'tmu' (names added to a GPO tier by hand; they stay in the tier when they're not in the GPO).
+## Stored as "'tr1'='SOC1';'ta2'='SOC Admins'" or "none"; decoded to @{tr1='SOC1';ta2='SOC Admins'}.
+## Every tier key (tr1..ta3) is still the complete list of that tier's members, which is all
+## setUser and the config's domain slots read.
+function confTierMap_([string]$text){
+    $h = @{}
+    foreach($m in [regex]::Matches("$text","'(t[ar][1-3])'='((?:[^']|'')*)'")){
+        $h[$m.Groups[1].Value] = $m.Groups[2].Value -replace "''","'"
     }
-
-
-    for($i = 0; $i -lt $checkedlist.Items.Count; $i++){
-        $item = $checkedlist.Items[$i].SubItems[0].Text
-        if($null -ne $checked){ $checkedlist.Items[$i].Checked = ($item -in @($checked)) }
-        else{ $checkedlist.Items[$i].Checked = $true }
-        if($item -eq 'none'){
-            $checkedlist.Items[$i].ForeColor = "Red"
-        }
-        elseif($item -in @($stale)){
-            $checkedlist.Items[$i].ForeColor = "DarkOrange"
-            $checkedlist.Items[$i].ToolTipText = "Current tier member, no longer in $gpo"
-        }
-    }
-
-    $label = New-Object System.Windows.Forms.Label
-    $label.Location = New-Object System.Drawing.Point(10,5)
-    $label.Size = New-Object System.Drawing.Size(465,32)
-    if($gpo){
-        $label.Text = "Members of `"$gpo`". Current tier members are checked."
-        if(@($stale).Count -gt 0){ $label.Text += ' Orange = no longer in the GPO (unchecked).' }
-    }
-    else{ $label.Text = 'If you did not enter users for this tier, leave "none" checked.' }
-    $form.Controls.Add($label)
-
-    $textbox = New-Object System.Windows.Forms.TextBox
-    $textbox.Location = New-Object System.Drawing.Point(10,400)
-    $textbox.Size = New-Object System.Drawing.Size(200,12)
-    $textbox.Visible = $true
-    $form.Controls.Add($textbox)
-
-    $addButton = New-Object System.Windows.Forms.Button
-    $addButton.Location = New-Object System.Drawing.Point(225,400)
-    $addButton.Size = New-Object System.Drawing.Size(175,23)
-    $addButton.Text = '<- Add an unlisted user ("none" to clear)'
-    $form.Controls.Add($addButton)
-
-    $addButton.Add_Click({
-        $newUser = $textbox.Text
-        if( $ulist -notContains $newUser ){
-            [void]$checkedlist.Items.Add($newUser)
-            [void]$checkedlist.Items[$checkedlist.Items.Count - 1].SubItems.Add($newUser)
-            $checkedlist.Items[$checkedlist.Items.Count - 1].Checked = $true
-        }
-    })
-
-
-    [void]$form.Controls.Add($checkedlist)
-    $form.Topmost = $true
-    $form.Add_Shown({$checkedlist.Select()})
-    $formResult = $form.ShowDialog()
-
-    if($formResult -eq [System.Windows.Forms.DialogResult]::OK){
-        $confirmed = mkList
-        for($i = 0; $i -lt $checkedlist.Items.Count; $i++){
-            if ($checkedlist.Items[$i].Checked -eq $true) {
-                $add_user = [string]$checkedlist.Items[$i].SubItems[0].Text
-                if($add_user -eq 'none'){ Return $false }
-                else{ [void]$confirmed.Add($add_user) }
-            }
-        }
-        Return $confirmed
-    }
-    else{
-        Return $false
-    }
-
+    Return $h
 }
-function wizard([switch]$tiers,[string]$adminpw){
-    $list = @{}
-    if(-not $tiers){
-        $required = @{
-            'a'=@('Default Python',"`t PYTHON VERSIONS: MACROSS looks for the default python install with`n`tpowershell's `"py`" alias; you can specify a direct path to an alternate`n`tpython executable here if necessary. In your diamond scripts, setting`n`tthe language field to 'python0' will use this alt python; 'python1' `n`ttells MACROSS to execute your script with the default `"py`" command.");
-            'b'=@('AI URL',"`t AI: The base URL for your AI service/API")
-            'c'=@('Debugging restricted',"`t RESTRICT COMMANDS: All users have access to the debugger (so`n`tthat anyone can write automations that they can test and add to`n`tMACROSS). The default will require the admin password to use`n`tcertain commands & function. Uncheck to disable restriction.");
-            'd'=@('Content path',"`t CONTENT PATH: You can specify a share/server where content`n`tor enrichment files (json, xml, csv, etc.) can be regularly`n`taccessed by MACROSS diamond scripts. The default is MACROSS'`n`tlocal resources folder.");
-            'e'=@('Logs folder',"`t MACROSS LOGS: Enter a location for MACROSS to write logs to.`n`tThe default location is in MACROSS' local resources folder.`n`tEnter `"none`" to disable logging.");
-            'g'=@('Strict python',"`t STRICT PYTHON: Enforce strict review of python code added to diamond`n`tscripts; uncheck this item if you want to allow new python scripts`n`tto be executable without being added to the internal approved list first.`n`t(Not recommended in a multi-user environment that uses MACROSS'`n`tkawamori key encryption)");
-            'f'=@('Log server',"`t SEIM/Log server: Enter a <hostname|ip>:port value to enable`n`tsending MACROSS logs to your log collector. If you set `"Logs`n`tFolder`" to `"none`" to disable logging, this will be ignored.");
-        }
-        $required.keys | Sort | %{
-            w "$($required.$_[0])`:" g
-            w "$($required.$_[1])`n"
-        }
-    }
-    "`n"
-
-    $hnr = "$dyrl_MACROSS\corefuncs\resources"
-    $icon64 = Get-Content -raw "$hnr\icon.bimg"
-    $bg64 = Get-Content -raw "$hnr\background.bimg"
-    Add-Type -AssemblyName System.Drawing
-    $icon = [System.Drawing.Image]::FromStream([IO.MemoryStream]::new([Convert]::FromBase64String($icon64))); rv icon64
-    $bg = [System.Drawing.Image]::FromStream([IO.MemoryStream]::new([Convert]::FromBase64String($bg64))); rv bg64,hnr
-    Add-Type -AssemblyName System.Windows.Forms
-    [System.Windows.Forms.Application]::EnableVisualStyles()
-
-    $cfgwiz = New-Object System.Windows.Forms.Form
-    $logo = New-Object Windows.Forms.PictureBox
-
-    $cfgwiz.Text = "MACROSS Configuration Wizard"
-    $cfgwiz.Font = [System.Drawing.Font]::new("Tahoma",10.5)
-    $cfgwiz.ForeColor = 'WHITE'
-    $cfgwiz.BackColor = 'BLACK'
-    $cfgwiz.BackgroundImage = $bg
-    $cfgwiz.BackgroundImageLayout = "Stretch"
-    $cfgwiz.Size = New-Object System.Drawing.Size(810,400)
-    $cfgwiz.StartPosition = "CenterScreen"
-
-    $logo.Width = 200
-    $logo.Height = 60
-    $logo.Location = New-Object System.Drawing.Point(10,2)
-    $logo.Image = $icon
-    $cfgwiz.Controls.Add($logo)
-
-
-
-    if($tiers){
-        $loc = 100
-        $sz = @(775,34)
-        $itxt = "Enter comma-separated $a3_, OR a single GPO name per field."
-        #$mtxt = 
-    }
-    else{
-        $loc = 130
-        $sz = @(880,35)
-        $itxt = "INITIAL RUN: This wizard will create your config file in:`n $($dyrl_CONFIG[0])"
-        #$mtxt = 
-    }
-
-    $info = New-Object System.Windows.Forms.Label
-    $info.Location = New-Object System.Drawing.Point($loc,5)
-    $info.ForeColor = 'yellow'
-    $info.Size = New-Object System.Drawing.Size($sz[0],$sz[1])
-    $info.Font = [System.Drawing.Font]::new("Consolas",9)
-    $info.Text = $itxt
-    $cfgwiz.Controls.Add($info)
-
-    $mandated = New-Object System.Windows.Forms.Label
-    $mandated.Location = New-Object System.Drawing.Point(10,73)
-    $mandated.Size = New-Object System.Drawing.Size(0,0)
-    $mandated.Font = [System.Drawing.Font]::new("Consolas",10)
-    #$mandated.Text = $mtxt
-    $cfgwiz.Controls.Add($mandated)
-
-
-    if($tiers){
-
-        $tierfields = mkList
-        $renum = @(1,2,3,1,2,3)
-        $location = 105
-
-        0..5 | %{
-            if($_ -lt 3){$u = 'users'}else{$u = 'admins'}
-            $num = $renum[$_]
-            $line = mkList
-            $label = New-Object System.Windows.Forms.Label
-            $label = New-Object System.Windows.Forms.Label
-            $label.Location = New-Object System.Drawing.Point(10,$location)
-            $label.Size = New-Object System.Drawing.Size(110,15)
-            $label.Font = [System.Drawing.Font]::new("Consolas",10)
-            $label.ForeColor = 'YELLOW'
-            $label.Text = "Tier $num $u"
-            [void]$line.add($label)
-
-            $text = New-Object System.Windows.Forms.TextBox
-            $text.Location = New-Object System.Drawing.Point(130,$location)
-            $text.Size = New-Object System.Drawing.Size(530,20)
-            $text.Font = [System.Drawing.Font]::new("Consolas",11)
-            $text.Text = 'none'
-            [void]$line.add($text)
-
-            $checkm = New-Object System.Windows.Forms.Checkbox
-            $checkm.Location = New-Object System.Drawing.Size(685,$location)
-            $checkm.Size = New-Object System.Drawing.Size(99,25)
-            $checkm.Checked = $false
-            $checkm.ForeColor = 'YELLOW'
-            $checkm.Text = "GPO"
-            [void]$line.add($checkm)
-
-            [void]$tierfields.add($line)
-
-            $line | %{ $cfgwiz.Controls.Add($_) }
-
-            $location = $location + 30
-
-        }
-    }
-    else{
-
-        $cfgfields = mkList
-        $location = 105
-        $defaults = @{
-            'g'='keep';
-            'f'='none';
-            'e'="$dyrl_RESOURCES\logs";
-            'd'="$dyrl_RESOURCES";
-            'c'='keep';
-            'b'='none';
-            'a'='none' }
-
-        $defaults.keys | sort | %{
-            $line = mkList
-            $label = New-Object System.Windows.Forms.Label
-            $label = New-Object System.Windows.Forms.Label
-            $label.Location = New-Object System.Drawing.Point(10,$location)
-            $label.Size = New-Object System.Drawing.Size(153,15)
-            $label.Font = [System.Drawing.Font]::new("Consolas",10)
-            $label.ForeColor = 'YELLOW'
-            $label.Text = $required.$_[0]
-            [void]$line.add($label)
-
-            if($_ -in @('c','g')){
-                if($_ -eq 'c'){ gerwalk -h 52657374726963742066756C6C20646562756767696E672061636365737320776974682061646D696E2070617373776F7264 }
-                else{ $Global:dyrl_PT = 'Refuse unapproved python diamonds that can reach protected functions' }
-                $checkm = New-Object System.Windows.Forms.Checkbox
-                $checkm.Location = New-Object System.Drawing.Size(200,$location)
-                $checkm.Size = New-Object System.Drawing.Size(530,25)
-                $checkm.Checked = $true
-                $checkm.ForeColor = 'YELLOW'
-                $checkm.Text = $dyrl_PT
-                [void]$line.add($checkm)
-            }
-            else{
-                $text = New-Object System.Windows.Forms.TextBox
-                $text.Location = New-Object System.Drawing.Point(200,$location)
-                $text.Size = New-Object System.Drawing.Size(530,20)
-                $text.Font = [System.Drawing.Font]::new("Consolas",11)
-                $text.Text = $defaults.$_
-                [void]$line.add($text)
-            }
-
-            [void]$cfgfields.add($line)
-
-            $line | %{ $cfgwiz.Controls.Add($_) }
-
-            $location = $location + 30
-
-        }
-
-        ## Team passphrase (required): protects key recovery/enrollment for kawamori.
-        ## CONFIRM SETTINGS stays disabled until it's valid.
-        $tpRows = foreach($t in 'Team passphrase','Confirm passphrase'){
-            $label = New-Object System.Windows.Forms.Label
-            $label.Location = New-Object System.Drawing.Point(10,$location)
-            $label.Size = New-Object System.Drawing.Size(180,15)
-            $label.Font = [System.Drawing.Font]::new("Consolas",10)
-            $label.ForeColor = 'YELLOW'
-            $label.Text = $t
-            $cfgwiz.Controls.Add($label)
-            $box = New-Object System.Windows.Forms.TextBox
-            $box.Location = New-Object System.Drawing.Point(200,$location)
-            $box.Size = New-Object System.Drawing.Size(300,20)
-            $box.Font = [System.Drawing.Font]::new("Consolas",11)
-            $box.UseSystemPasswordChar = $true
-            $cfgwiz.Controls.Add($box)
-            $location = $location + 30
-            $box
-        }
-        $tp1 = $tpRows[0]; $tp2 = $tpRows[1]
-        $tpStatus = New-Object System.Windows.Forms.Label
-        $tpStatus.Location = New-Object System.Drawing.Point(515,($location - 58))
-        $tpStatus.Size = New-Object System.Drawing.Size(270,52)
-        $tpStatus.Font = [System.Drawing.Font]::new("Consolas",9)
-        $tpStatus.ForeColor = 'ORANGE'
-        $cfgwiz.Controls.Add($tpStatus)
-        $checkTp = {
-            $p = $tp1.Text
-            if($p.Length -lt 12){ $msg = "Needed to enroll local accounts and recover keys. 12+ characters ($($p.Length) so far)."; $ok = $false }
-            elseif($adminpw -and $p -ceq $adminpw){ $msg = 'Must be different from the admin password.'; $ok = $false }
-            elseif($p -cne $tp2.Text){ $msg = 'Type it again in "Confirm passphrase".'; $ok = $false }
-            else{ $msg = 'OK. Keep it somewhere safe.'; $ok = $true }
-            $tpStatus.Text = $msg
-            $tpStatus.ForeColor = $(if($ok){ 'LIGHTGREEN' }else{ 'ORANGE' })
-            $confirm.Enabled = $ok
-        }
-        $tp1.Add_TextChanged($checkTp)
-        $tp2.Add_TextChanged($checkTp)
-        $cfgwiz.Size = New-Object System.Drawing.Size(810,($location + 110))
-    }
-
-    $confirm = New-Object System.Windows.Forms.Button
-    $confirm.Location = New-Object System.Drawing.Point(275,$(if($tiers){ 310 }else{ $location + 15 }))
-    $confirm.Size = New-Object System.Drawing.Size(250,30)
-    $confirm.ForeColor = 'YELLOW'
-    $confirm.BackColor = 'BLUE'
-    $confirm.Text = 'CONFIRM SETTINGS'
-    $confirm.Add_Click({
-        if(-not $tiers){
-            ## Log server must be "none" (or blank) or <hostname|ip>:port
-            $fwdv = "$($cfgfields[5][1].Text)".Trim()
-            if($fwdv -eq ''){ $fwdv = 'none' }
-            if($fwdv -ne 'none' -and $fwdv -notMatch '^[\w\.\-]+:\d{1,5}$'){
-                [void][System.Windows.Forms.MessageBox]::Show(
-                    "Log server must be <hostname|ip>:port (e.g. siem.corp.local:514), or `"none`".",
-                    'MACROSS Configuration Wizard')
-                Return
-            }
-        }
-        $Script:clicked = $true
-        if($tiers){
-            ## tgp remembers which tiers came from a GPO so "Update users" can re-pull its members
-            $tgp = mkList
-            $tk = @('tr1','tr2','tr3','ta1','ta2','ta3')
-            for($i = 0; $i -lt 6; $i++){
-                $tf = $tierfields[$i]
-                $tv = "$($tf[1].Text)".Trim()
-                if($tf[2].Checked){
-                    $tc = 'true'
-                    if($tv -and $tv -ne 'none'){ [void]$tgp.add("'$($tk[$i])'='$($tv -replace "'","''")'") }
-                }
-                else{ $tc = 'false' }
-                $list.add($tk[$i],@($tv,$tc))
-            }
-            if($tgp.Count -gt 0){ $list.add('tgp',($tgp -Join ';')) }
-            else{ $list.add('tgp','none') }
-        }
-        else{
-            $repo1 = $cfgfields[0]
-            $repo2 = $cfgfields[1]
-            $blacklist = $cfgfields[2]
-            $content = $cfgfields[3]
-            $logs = $cfgfields[4]
-            if($blacklist[1].Checked){ $blist = returnDefault dbg }
-            else{ $blist = returnDefault -b }
-            $bl0 = $blist[0]
-            $dbg = [string]$blist[1]
-            $log = $logs[1].Text
-            $con = $content[1].Text
-            $list.Add('cre',$repo1[1].Text)
-            $list.Add('hrn',$repo2[1].Text)
-            $list.Add('log',$log)
-            $list.Add('con',$con)
-            $list.Add('bl0',$bl0)
-            $list.Add('dbg',$dbg)
-            $list.Add('fwd',$fwdv)
-            $list.Add('str',$(if($cfgfields[6][1].Checked){ '1' }else{ '0' }))     ## strict python checks
-            $list.Add('tpw',$tp1.Text)
-        }
-        $cfgwiz.Close()
-    })
-    $cfgwiz.Controls.Add($confirm)
-    if(-not $tiers){ & $checkTp }           ## start disabled until the team passphrase is valid
-    $a = $cfgwiz.ShowDialog()
-
-    if(-not $clicked){ varCleanup -c; Exit }
-    else{ rv clicked -Scope Script; Return $list }
+function confTierText_([hashtable]$map){
+    $l = @(confTierKeys_ | ?{ "$($map[$_])".Trim() } | %{ "'$_'='$("$($map[$_])".Trim() -replace "'","''")'" })
+    if($l.Count){ Return ($l -join ';') }
+    Return 'none'
+}
+## A config hashtable's decoded value ('' if it's missing)
+function confVal_($h,[string]$k){
+    if(-not $h -or -not $h[$k]){ Return '' }
+    try{ gerwalk $h[$k]; Return "$dyrl_PT" }catch{ Return '' }
 }
 function returnDefault($ix,[switch]$bdis){
     if($bdis){
@@ -441,526 +77,269 @@ function returnDefault($ix,[switch]$bdis){
     }
     Return $r
 }
-## Decode the tgp config value ("'tr1'='SOC1';'ta2'='SOC Admins'" or "none") into
-## @{tr1='SOC1';ta2='SOC Admins'}. Empty when there is no tgp key (older configs) or it's "none".
-function tierGpos_(){
-    $h = @{}
-    if(-not $dyrl_CONF -or -not $dyrl_CONF['tgp']){ Return $h }
-    gerwalk $dyrl_CONF['tgp']
-    foreach($m in [regex]::Matches("$dyrl_PT","'(t[ar][1-3])'='((?:[^']|'')*)'")){
-        $h[$m.Groups[1].Value] = $m.Groups[2].Value -replace "''","'"
-    }
-    Return $h
-}
-function configAccess($t){
-    function e_($e){
-        try{ $e = findUsers $e.Trim() }
-        catch{ $e = $false }
-        if(! $e){w "$z not found!" y; $e = $null }
-        Return $e
-    }
-    while($z -notMatch "^[gun]"){
-        w "Tier $($t[2])`: Do you want to enter a (u)ser list or use a (g)roup-policy name?" g
-        w  '(Enter "none" to skip this tier) ' g -i
-        $z = Read-Host
-    }
-    if($z -eq 'g'){
-        $l = 2
-        w "Tier $($t[2])`: Enter the group-policy name: " g -i
-        $z = Read-Host
-        $members = e_ $z
-        #Return @($members,$l)
-    }
-    elseif($z -eq 'u'){
-        $l = 1
-        $members = (getBlox -t 'MACROSS USER LIST' -i "Paste a list of $a3_ (one per line); use CTRL+ENTER to manually add newlines") | ?{$_ -Match "\w"}
-        if($members[0] -eq ''){ $z = 'none' }
-    }
-    "`n"
-    if($z -eq 'none'){ Return @($z,0) }
-    else{ Return @($members,$l) }
-}
-function addWrites($m,$skycf='MACROSS CONFIGURATION'){
-    $k = 'k'; $v,$z = $null,$null
-    $modified = $false
-    $gpc = @('tr1','tr2','tr3','ta1','ta2','ta3','tgp')
-    $extra = @($null,$null)
-    while($k -notIn $dyrl_CONF.keys){
-        w "`n Enter the 3-character index key or `"c`" to cancel: " g -i
-        $k = Read-Host
-        if($k -eq 'c'){ Return @(0,0,$false,$extra[0],$extra[1]) }
-        elseif($k -eq 'dbg'){
-            $modified = $true
-            $switches = @('disabled','enabled')
-            if($dyrl_BLD -eq 'False'){ $def = returnDefault $k }
-            else{ $def = returnDefault -b }
-            $v = $def[1]
-            $extra = @('bl0',$def[0])
-            w "Debug restriction has been $($switches[[int]$v])`.`n" g
-        }
-        elseif($k -in $m){
-            $k = yorn -q 'That is a reserved index, you cannot change it.' `
-                -b 0 -i 16 -l $skycf
-        }
-        elseif($k -in $gpc){
-            $k = yorn -q 'This index can only be changed when updating GPO or userlists.' `
-                -b 0 -i 48 -l $skycf
-        }
-        elseif($k -eq 'apr'){
-            $k = yorn -q 'Approved diamond scripts are managed in the configs (option 2 of the config menu, or "diamondAudit -approve" in the debug menu).' `
-                -b 0 -i 48 -l $skycf
-        }
-        elseif($dyrl_CONF[$k]){
-            gerwalk $dyrl_CONF.$k
-            $z = yorn -q "Do you want to replace `"$dyrl_PT`"?" -b 4 -i 32 -l $skycf
-            if($z -eq 'No'){ $k = $null }
-            else{ $modified = $true }
-        }
 
-    }
-    if($modified -and -not $v){
-        w "`n Enter the value you want to set for this index:`n > " g -i
-        $z = Read-Host
-        if($z -eq 'keep'){ $v = returnDefault $k }
-        else{ $v = "$z" }
-    }
-    errLog INFO 'MACROSS.addWrites' "Config $k was updated"
-    Return @($k,$v,$modified,$extra[0],$extra[1])
-}
-function runStart($update=0,$micro=@('Ymww','ZGkx','ZGky','dWFj'),$static){
-    function in_(){
-        $n1 = 100; $n3 = 101
-        while($n1 -ne $n3){
-            $n0 = Read-Host "         Enter a new $a1_" -AsSecureString
-            $n1 = byter $n0
-            $n2 = Read-Host " Enter the new $a1_ again" -AsSecureString
-            $n3 = byter $n2
-            if($n1 -ne $n3){ w "$nomsg`n" y }
-        }
-        w "`n You will need this $p2_ if you want to change MACROSS's configurations later.`n`n" y
-        Return $n3
-    }
-    $valid = mkList; $bar = battroid -b; $mod = $false
-    $env:MACROSS = "$dyrl_MACROSS"
-    $bar = " your value >$(' '*5)$bar "
-
-    if($update -eq 0){
-        $Global:dyrl_LOG = 'none'
-        $nomsg = "$p1_ do not match!"
-        $di = @($(Get-Random -Min 11111 -Max 99999),$(Get-Random -Min 11111 -Max 99999))
-        $Global:N_ = $(startUp -new $di)
-        $di1 = $di[0]
-        $di2 = $di[1]
-    }
-    
+## Initial setup: startUp runs this when there is no config. Everything is entered in the config
+## form (setup mode); MACROSS closes when it's done.
+function runStart(){
+    $Global:dyrl_LOG = 'none'
     screenResults "$(' '*30)MACROSS INITIAL SETUP"
     screenResults -e
-    "`n"
-    if($update -lt 2){
-        $nap = in_
-        $mod = $true
-    }
-    if($update -gt 0){
-        startUp
-        $reform = $dyrl_CONF
-    }
-    
-    if($update -eq 1){ $reform.keys | %{ [void]$valid.add("$_$($reform.$_)") } }
-    elseif($update -eq 2){
-        $ixlabels = @{
-            'cre'='Default/preferred python executable path';
-            'hrn'='URL for your AI services/API';
-            'con'='Content files (enter a custom location or "keep" to set the default)';
-            'dbg'='Debugging is restricted ("keep" to restrict or "none" to disable)';
-            'log'='Path to logs (enter custom path, "keep" for default or "none" to disable)';
-            'fwd'='SIEM/log server for forwarded logs (<hostname|ip>:port, or "none" to disable)';
-            'str'='Strict python checks ("1" refuses unapproved python that can reach protected functions, "0" only logs it)'
-        }
-        $ulabels = @{
-            'r'='users';
-            'a'='admins'
-        }
-        $hkm = mkList
-        $micro | %{
-            gerwalk $_
-            [void]$hkm.add($dyrl_PT)
-        }
-
-        $conf = @{}; $ci = 0
-        $reform.keys | ?{"$_" -notIn $hkm -and $_ -notMatch "t[ar][1-3]" -and $_ -notIn @('tpk','tsk','tgp','apr')} | Sort | %{
-            $c1 = "w~$_"
-            if($_ -eq 'dbg'){ $c3 = $dyrl_BLD }
-            else{
-                gerwalk $reform.$_
-                $c3 = $($dyrl_PT -replace ',',', ')
-            }
-            if($_ -in $ixlabels.keys){ $c2 = "$($ixlabels[$_])" }
-            else{$ci++; $c2 = "CUSTOM CONFIGURATION VALUE $ci" }
-            screenResultsAlt -h "$c2" -k "INDEX" -v $c1
-            screenResultsAlt -k "VALUE" -v $c3
-            screenResultsAlt -e
-        }
-        screenResultsAlt -e
-
-        "`n"
-        $new = $false
-        $any = @('of these','other')
-        $ch = 0
-        while($z -ne 'n'){
-            while($z -notIn @('y','n')){
-                w "Do you want to modify any $($any[$ch]) configs? (y/n) " g -i
-                $z = Read-Host
-            }
-            if($z -Like "y*"){
-                if($ch -eq 0){ $ch++ }
-                $z = $null
-                $new = addWrites -m @(@('uac','tpk','tsk') + $hkm)
-                if($new[2]){
-                    $mod = $new[2]
-                    $conf.add($new[0],$new[1])
-                    if($new[3] -and $new[4]){ $conf.add($new[3],$new[4]) }
-                    w "$($new[0]) update pending..." c
-                }
-            }
-        }
-        if($conf.count -gt 0){
-            "`n"
-            gerwalk $micro[0]
-            $cl = $dyrl_PT
-            $nap = $static
-            $originals = @{}
-            $z = $null
-            foreach($ck in $conf.keys){
-                if($ck -ne $cl){if($ck -in $reform.keys){
-                    gerwalk $reform.$ck
-                    $originals.add($ck,$dyrl_PT)
-                }
-                else{
-                    $originals.add($ck,$null)
-                }
-                screenResults "$ck Original Value" $originals.$ck
-                screenResults "$ck New Value" $conf.$ck }
-            }
-            screenResults -e
-            "`n"
-            while($z -notIn @('a','c')){
-                w 'Enter "a" to accept these changes, or "c" to cancel: ' g -i
-                $z = Read-Host
-            }
-            if($z -Like 'a*'){
-                $newconfs = @{}
-                ## Update exsiting config values
-                foreach($ck in $reform.keys){
-                    try{ $newval = gerwalk -e $conf.$ck }
-                    catch{ $newval = $reform.$ck }
-                    $newconfs.add($ck,$newval)
-                }
-                ## Add new config keys
-                foreach($ck in $conf.keys){
-                    if($ck -notIn $newconfs.keys){
-                        $newval = gerwalk -e $conf.$ck
-                        $newconfs.add($ck,$newval)
-                    }
-                }
-                $newconfs.keys | %{ $valid.add("$_$($newconfs.$_)") | Out-Null }
-                $test = $newconfs.dbg
-                Remove-Variable conf,reform,newconfs
-            }
-            else{ Return }
-        }
-    }
-    else{
-        $mod = $true
-        screenResults '      Setting Default Configs (you can modify these later if needed)'
-        screenResults -e
-        "`n"
-        $wiz = wizard -adminpw $nap
-        "`n"
-        $tr = runUserTier -i
-
-        $required = @{
-            'di1' = gerwalk -e $di1;
-            'di2' = gerwalk -e $di2;
-            'tr1' = gerwalk -e $tr.tr1;
-            'tr2' = gerwalk -e $tr.tr2;
-            'tr3' = gerwalk -e $tr.tr3;
-            'ta1' = gerwalk -e $tr.ta1;
-            'ta2' = gerwalk -e $tr.ta2;
-            'ta3' = gerwalk -e $tr.ta3;
-            'tgp' = gerwalk -e $(if($tr.tgp){ $tr.tgp }else{ 'none' })
-        }
-        @(
-            'cre',
-            'hrn',
-            'bl0',
-            'con',
-            'dbg',
-            'log',
-            'fwd',
-            'str'
-            ) | %{ $required.add($_,$(gerwalk -e $wiz.$_)) }
-
-        ## Approved diamond scripts: every diamond already in the diamonds folder ("none" if it's
-        ## empty). Manage the list later with option 5 of the config menu.
-        $aprv = aprDefault_
-        $required.add('apr',$(gerwalk -e $aprv))
-        if($aprv -ne 'none'){
-            w "`n Approved the diamond scripts already installed: $(@(($aprv -split ',') | %{ ($_ -split ':')[0] }) -join ', ')" g
-        }
-        else{ w "`n No diamond scripts are installed yet; approve new ones with option 5 of the config menu." g }
-
-        ## Team passphrase for protected keys (kawamori), set here so it's chosen by the admin
-        ## Team key from the passphrase entered in the setup form (the form requires 12+ characters)
-        $tpw = "$($wiz.tpw)"
-        if($tpw.Length -ge 12){
-            w ' Creating the team key...' g
-            $tpb = kngUtf8_ $tpw
-            try{ $team = kngTeamCreate_ $tpb }
-            catch{
-                $team = $null
-                w " The team key could not be created: $($_.Exception.Message)" r
-                w ' Setup will continue; set the team passphrase later from config > 4. Hit ENTER.' y
-                Read-Host | Out-Null
-            }
-            finally{ kngWipe_ $tpb; Remove-Variable tpw }
-        }
-        else{ $team = confTeamNew_ $nap }       ## (form not used, e.g. scripted setup)
-        if($team){ $required['tpk'] = $team.tpk; $required['tsk'] = $team.tsk }
-
-        $required.keys | %{ [void]$valid.add("$_$($required.$_)") }
-    }
-    if($mod){
-        w "`n Formatting and encrypting configurations...`n" g
-        gerwalk QEBA
-        upWrite -n $nap -c $($valid -Join "$dyrl_PT") -f -oldpass $static -pins:($update -eq 0)
-    }
+    w "`n Fill in each tab of the setup form, then click SAVE.`n" g
+    confForm_ -setup
 }
-function runUserList([switch]$t=$false){
-    if($t){ $ulist = getFile -f txt }
-    else{ $ulist = $(getBlox -t 'User list entry' -i "Paste or Enter $a3_, one per line") -Split "`n" }
-    if($ulist.getType().Name -ne 'Object[]'){ Return $false }
-    else{ Return $ulist }
-}
-function runUserTier([switch]$init,$update=0){
-    function cfa_($t,$r){
-        $lt = @('','User-','Admin-')
-        if($r -ne 0){ w "$($lt[$r])level tiers: " -b g -f k }
-        $a = (configAccess $t)[1..2]
-        if(! $a){ Return @($false,$false) }
-        $uacc = $a[1]
-        if($uacc){
-            $a[0] | %{ w "   $_" }
-            w  'Does this look correct? (y/n) ' g
-            $affirm = Read-Host
-            if($affirm -Like "y*"){
-                $uactr = $a[0] -Join ','
-            }
-            else{ $uactr = $null }
-        }
-        else{
-            $uactr = 'none'
-        }
-        w "`n"
-        Return @($t,$uactr)
-    }
-    function rt_($1,[switch]$save){
-        $sl = @{}
-        foreach($tk in ($1.keys | sort)){
-            if($tk -eq 'tgp'){ $sl.add($tk,$1.$tk); Continue }
-            $glkup = $1.$tk[1]
-            $gval = $1.$tk[0]
-            $tr = [int]$tk.substring(2)
-            if($tk -Like "ta*"){ $type = 'admin' }
-            else{ $type = 'user' }
-            if($glkup -eq 'true'){
-                $g = $(findUsers $gval)
-                $confirm = confirmUsers $g $type $tr
-                if($confirm){ $confirm = $confirm -Join ',' }
-            }
-            else{ $confirm = [array]($gval -replace ', ',',') }
-            if($confirm){ $sl.add($tk,$confirm) }
-            else{ $sl = $false; Break }
-        }
-        Return $sl
-    }
-    
-    $yq = @(
-        (@('MACROSS can use basic access control for your automations. You have two options to create access lists:',
-        '1 - You can begin providing the names of Group Policies your users belong to (this requires admin privileges);',
-        "2 - you can manually enter/paste $a3_. You can add users in up to three groups - tiers 1 thru 3. Do you",
-        'want to use access control?') -Join ' '),
-        "You can do the same for $a2_`, if they have separate accounts with administrative privileges. Do you need to set $a2_`?")
-    if($init){ $yorn = yorn -q $yq[0] -b 4 -i 32 -l 'USER ROLES' }
-    elseif(-not $update){ $yorn = 'Yes' }
-    w "`n"
-    $array = @{}
-    if($yorn -eq 'No'){
-        1..3 | %{
-            $array.add("tr$_",'none')
-            $array.add("ta$_",'none')
-        }
-        $array.add('tgp','none')
-    }
-    elseif($update -and $update -in $dyrl_CONF.keys){
-        if($update -Like "ta*"){ $cu = 'admin' }
-        else{ $cu = 'user' }
-        [int]$ti = $($update -replace "\D")
-        $gpos = tierGpos_
-        gerwalk $dyrl_CONF.$update
-        $compare1 = $dyrl_PT
-        $current = @($compare1 -Split ',' | ?{ $_ -and $_ -ne 'none' })
-        $members = $null
-        if($gpos[$update]){
-            w " Pulling current members of $($gpos[$update])..." g
-            $members = findUsers $gpos[$update]
-            if(-not $members){ w " Couldn't read members of $($gpos[$update]); showing the current list instead." y }
-        }
-        if($members){
-            ## GPO members first (current tier members checked, new members unchecked), then any
-            ## current tier members who have left the GPO (highlighted, unchecked)
-            $stale = @($current | ?{ $_ -notIn $members })
-            $compare2 = confirmUsers (@($members) + $stale) $cu $ti -checked @($current | ?{ $_ -in $members }) -stale $stale -gpo $gpos[$update]
-        }
-        else{
-            if($current.Count -eq 0){ $current = @('none') }
-            $compare2 = confirmUsers $current $cu $ti
-        }
-        if($compare2){ $array = $($compare2 -Join ',') }
-        else{ $array = $null }
-    }
-    else{
-        while($true){
-            $tierlists = wizard -t
-            $array = rt_ $tierlists
-            if($array){ Break }
-        }
-    }
-    "`n"
-    Return $array
-
-}
-function runModify([switch]$resistance,$actual){
-    startUp -r $actual
-    if(! $dyrl_CONF){ w 'Hit ENTER to continue.' g; Read-Host; Return }
-    $upconf = $dyrl_CONF
-    $mu = 1
-    "`n"
-    @("Update $p2_",'Update configs and approve scripts','Update users') | %{
-        gerwalk -h $_
-        w "$mu`. $dyrl_PT" g
-        $mu++
-    }
-    w "4. $(if($upconf['tpk']){ 'Change team passphrase / create new team key' }else{ 'Set up the team passphrase (needed before keys can be created)' })" g
-    w 'or "q" to quit.' g
-    while($select -notIn @(1,2,3,4,'q')){
-        w "`n   Selection: " g -i
-        $select = Read-Host
-    }
-    if($select -eq 'q'){ Return }
-    if($select -eq 4){ confTeamMenu_ $actual; Return }
-    if($select -eq 2){ confForm_ $actual; Return }
-    if($select -eq 3){
-        foreach($tv in @('tr1','tr2','tr3','ta1','ta2','ta3')){
-            try{
-                gerwalk $upconf.$tv
-                screenResults $tv $($dyrl_PT -replace ',',', ')
-                $shown = $true
-            }
-            catch{ $null }
-        }
-        if($shown){
-            $gpos = tierGpos_
-            if($gpos.Count -gt 0){
-                screenResults 'GPO tiers' $(($gpos.Keys | Sort | %{ "$_ = $($gpos[$_])" }) -Join ', ')
-            }
-            screenResults -e
-            "`n"
-            $chg = 0
-            while($z -ne 'f'){
-                w 'Enter the index to update (ex. "ta2" for tier 2 admins), or "f" to finish: ' g -i
-                $z = Read-Host
-                if($z -Match "t[ar]\d"){
-                    $tu = runUserTier -u $z
-                    if($tu[1]){
-                        $upconf[$z] = $(gerwalk -e $tu[1]); $chg++; $upconf['uac'] = $(gerwalk -e "1")
-                        w "Updated $z`." g
-                    }
-                }
-            }
-            if($chg -eq 0){ Return }
-            $newcon = mkList
-            $upconf.keys | %{[void]$newcon.add("$_$($upconf[$_])")}
-            gerwalk QEBA
-            upWrite -n $actual -c "$($newcon -join $dyrl_PT)" -f
-        }
-    }
-    else{ runStart -u $select -s $actual }
+## "config" in the main menu: the config form, unlocked with the admin password ($actual, from
+## xEntry). confForm_ checks the password itself (it must open the config's password slot).
+function runModify($actual){
+    if(-not $actual){ Return }      ## (ENTER at the prompt = cancel)
+    confForm_ $actual
 }
 
 
 ################################################################################################
 ##                                CONFIG FORM
 ##
-## One window for the settings and the approved diamond scripts (config menu option 5, or
-## diamondAudit -approve). The admin password, team passphrase and user/GPO tier lists keep
-## their own config menu options (1, 4 and 3).
+## One window for everything in the config: initial setup (confForm_ -setup, from runStart) and
+## every later change ("config" in the main menu, or diamondAudit -approve for the diamonds tab).
+##   Settings         python/AI/content/log paths, log server, debug restriction, strict python,
+##                    custom keys for diamonds (add, change, remove)
+##   Security         admin password; team passphrase (set, change, or replace the team key)
+##   Access           access control on/off ('uac'); the six tier lists with optional GPOs ('tgp'),
+##                    GPO lookups, and names added by hand ('tmu')
+##   Diamond scripts  the approved diamond scripts ('apr')
 ##
 ## The config key 'apr' lists the approved diamond scripts as "NAME:SHA256,NAME:SHA256,..." (or
 ## "none"); see aprParse_ and aprGate_ in validation.ps1 for how launches are checked.
-## Approval changes take effect right away. Setting changes close MACROSS (like upWrite does),
-## because settings are loaded and locked at startup.
+## Approval changes take effect right away. Any other change closes MACROSS, because settings,
+## access tiers and keys are loaded and locked at startup.
 ################################################################################################
 
-## Config keys the Settings tab never shows: reserved values, user access, the team key, and
-## the approvals (their own tab). dbg/bl0 are shown as the debug checkbox.
 ## Strict python checks on? (config key 'str': '1' or '0'; configs from before it existed are strict)
 function confStrict_($h=$dyrl_CONF){
     if(-not $h -or -not $h['str']){ Return $true }
     try{ gerwalk $h['str']; Return ("$dyrl_PT".Trim() -ne '0') }catch{ Return $true }
 }
-function confFormSkip_(){ @('di1','di2','uac','bl0','dbg','str','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tpk','tsk','apr') }
+## Config keys the Settings tab never shows as custom settings: reserved values, access control,
+## the team key and the approvals (they have their own tabs). dbg/bl0/str are its checkboxes.
+function confFormSkip_(){ @('di1','di2','uac','bl0','dbg','str','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tmu','tpk','tsk','apr','krp') }
 
-function confForm_([string]$adminpw,[ValidateSet('settings','diamonds')][string]$tab='settings'){
-    if(-not $adminpw){ $adminpw = xEntry }
-    $h = if($adminpw){ confLoad_ $adminpw -raw }else{ $null }   ## -raw: no machine overrides, so they aren't saved into the config
-    if(-not $h){
-        try{ errLog WARN 'MACROSS.config' "Config form refused for $USR on $dyrl_HN0 (admin password)" -forward }catch{ }
-        w ' That password is not correct. Nothing was changed.' y; Return
+## KAWAMORI ROTATION AFTER TIER REMOVALS
+## Someone removed from a tier may still hold an enrollment (or a copied .mori) for the shared
+## keys, so when a config save removes anyone from a tier and keys exist, every shared key is
+## rotated right after the save (new data key, all enrollments cut off, access re-granted from the
+## new tier lists). Config key 'krp' ("<stamp>|<removed names>") marks a rotation that hasn't
+## finished; while it's set, opening the config form runs the rotation again first.
+
+## Every shared kawamori key file (.mori, not personal -own files) in the central and local kawa
+## folders. A key in both folders is listed twice: each copy has its own data key.
+function confKeyFiles_(){
+    foreach($d in (kngDirs_ $dyrl_CONTENT $dyrl_RESOURCES)){
+        if(-not $d -or -not (Test-Path -LiteralPath $d)){ Continue }
+        foreach($fi in @(Get-ChildItem -File -LiteralPath $d -Filter '*.mori' -ErrorAction SilentlyContinue)){
+            try{ $k = kngRead_ $fi.FullName }catch{ $k = $null }
+            if($k -and -not $k.own){ $k }
+        }
     }
-    ## Current settings, decoded
+}
+## Rotate every shared key with the session's config (tier lists, team key). Keys are opened the
+## usual way (domain access, enrollment, or the team passphrase, asked once). Returns the failures.
+function confRotate_(){
+    $dirs = kngDirs_ $dyrl_CONTENT $dyrl_RESOURCES
+    $keys = @(confKeyFiles_)
+    $bad = New-Object System.Collections.ArrayList
+    $pc = $null; $n = 0; $act = 'Rotating kawamori keys'
+    w "`n Rotating $($keys.Count) kawamori key file(s):" c
+    try{
+        foreach($k in $keys){
+            $n++
+            Write-Progress -Id 1 -Activity $act -Status "Key $n of $($keys.Count): $($k.id)" -PercentComplete ([int](100 * ($n - 1) / $keys.Count))
+            $rt = if($k.tiers){ [int[]]@($k.tiers) }else{ [int[]]@(1,2,3) }
+            $rp = if($k.extra){ [string[]]@($k.extra) }else{ [string[]]@() }
+            kngSay_ "[$($k.id)] $($k._file)" Cyan
+            try{
+                $g = kngRewrapOne_ $k $dirs $dyrl_RESOURCES $rt $rp -rotate -passcache ([ref]$pc) -progress 1
+                kngReport_ $g
+            }
+            catch{
+                [void]$bad.Add("$($k.id) ($($k._file)): $($_.Exception.Message)")
+                kngSay_ "Not rotated: $($_.Exception.Message)" Yellow
+            }
+        }
+    }
+    finally{
+        kngWipe_ $pc
+        Write-Progress -Id 1 -Activity $act -Completed
+    }
+    kngLog_ $(if($bad.Count){ 'WARN' }else{ 'INFO' }) "Rotation after tier removals: $($keys.Count - $bad.Count) of $($keys.Count) key file(s) rotated by $(kngMyName_)$(if($bad.Count){ "; failed: $($bad -join '; ')" })"
+    Return ,$bad
+}
+## Run the rotation for config $h (raw, as saved) and clear 'krp' when every key was rotated.
+## $pw = the admin password (to save the cleared marker). Returns $true when nothing is pending.
+function confRotateNow_($h,[string]$pw){
+    ## the kawamori helpers read the tier lists and team key from the session's config
+    Remove-Variable -Force dyrl_CONF,N_ -Scope Global -ErrorAction SilentlyContinue
+    startUp
+    if(-not $dyrl_CONF){ w ' The config could not be loaded, so the keys were not rotated.' r; Return $false }
+    $bad = confRotate_
+    if($bad.Count){
+        w "`n $($bad.Count) key file(s) were NOT rotated:" r
+        foreach($b in $bad){ w "   $b" y }
+        w ' The rotation stays pending: it runs again the next time the config form is opened.' y
+        try{ errLog WARN 'MACROSS.config' "Kawamori rotation after tier removals is incomplete ($($bad.Count) key file(s) failed)" -forward }catch{ }
+        Return $false
+    }
+    [void]$h.Remove('krp')
+    try{ confSave_ $h $pw $pw }
+    catch{ w " Every key was rotated, but the config could not be updated: $($_.Exception.Message)" y; Return $false }
+    w "`n Every kawamori key was rotated. Enrolled accounts must enroll again (main menu: enroll)." g
+    Return $true
+}
+
+## Config form text size ("-"/"+" buttons, Ctrl -/+/0), remembered per user in
+## %LOCALAPPDATA%\MACROSS\conf.zoom (separate from screenResultsForm's srf.zoom)
+function confZoomFile_(){ if($env:LOCALAPPDATA){ Join-Path $env:LOCALAPPDATA 'MACROSS\conf.zoom' } }
+function confZoomGet_(){
+    try{
+        $zf = confZoomFile_
+        if($zf -and (Test-Path -LiteralPath $zf -PathType Leaf)){
+            $z = [double]"$(Get-Content -LiteralPath $zf -First 1)".Trim()
+            if($z -ge 0.5 -and $z -le 3){ Return $z }
+        }
+    }catch{}
+    Return 1.0
+}
+function confZoomSave_([double]$z){
+    try{
+        $zf = confZoomFile_
+        if(-not $zf){ Return }
+        $d = Split-Path $zf
+        if(-not (Test-Path -LiteralPath $d)){ New-Item -ItemType Directory -Path $d -Force | Out-Null }
+        Set-Content -LiteralPath $zf -Value ([string]$z)
+    }catch{}
+}
+
+function confForm_([string]$adminpw,[ValidateSet('settings','security','access','diamonds')][string]$tab='settings',[switch]$setup){
     $cur = [ordered]@{}
-    foreach($k in @($h.Keys | Sort)){
-        if($k -in (confFormSkip_)){ Continue }
-        try{ gerwalk $h[$k]; $cur[$k] = "$dyrl_PT" }catch{ $cur[$k] = '' }
+    if($setup){
+        $h = @{}
+        foreach($k in @('cre','hrn','con','log','fwd')){ $cur[$k] = [string](returnDefault $k) }
+        $p = confPaths_
+        $where = $(if($p.central){ $p.central }else{ $p.local })
     }
-    $dbg = $(try{ gerwalk $h['dbg']; "$dyrl_PT" -eq '1' }catch{ $false })
-    $strict = confStrict_ $h
-    $old = aprParse_ (aprText_ $h)
+    else{
+        if(-not $adminpw){ $adminpw = xEntry }
+        $h = if($adminpw){ confLoad_ $adminpw -raw }else{ $null }   ## -raw: no machine overrides, so they aren't saved into the config
+        if(-not $h){
+            try{ errLog WARN 'MACROSS.config' "Config form refused for $USR on $dyrl_HN0 ($a1_)" -forward }catch{ }
+            w " That $p1_ is not correct. Nothing was changed." y
+            w ' Hit ENTER to continue.' g; Read-Host | Out-Null     ## (the main menu clears the screen next)
+            Return
+        }
+        $where = "$dyrl_CONFSRC"
+        ## A key rotation left pending by an earlier save (users removed from tiers) runs first
+        if($h['krp']){
+            $kp = "$(confVal_ $h 'krp')" -split '\|',2
+            w "`n A kawamori key rotation is still pending: removed from the tiers of a key ($($kp[-1]))." y
+            w ' Every shared key is rotated now, before the config form opens.' y
+            [void](confRotateNow_ $h $adminpw)
+            w ' Hit ENTER to continue to the config form.' g; Read-Host | Out-Null
+        }
+        foreach($k in @($h.Keys | Sort)){
+            if($k -notIn (confFormSkip_)){ $cur[$k] = confVal_ $h $k }
+        }
+    }
+    $tiers = @{}
+    foreach($k in (confTierKeys_)){
+        $tiers[$k] = @((confVal_ $h $k) -split ',' | %{ $_.Trim() } | ?{ $_ -and $_ -ne 'none' })
+    }
+    $in = @{
+        setup   = [bool]$setup
+        tab     = $tab
+        where   = $where
+        adminpw = $adminpw
+        cur     = $cur
+        dbg     = $(if($setup){ $true }else{ (confVal_ $h 'dbg') -eq '1' })
+        strict  = $(if($setup){ $true }else{ confStrict_ $h })
+        uac     = ((confVal_ $h 'uac') -eq '1')
+        tiers   = $tiers
+        gpo     = (confTierMap_ (confVal_ $h 'tgp'))
+        man     = (confTierMap_ (confVal_ $h 'tmu'))
+        tsk     = $h['tsk']         ## (as stored: the team private key, sealed with the team passphrase)
+        old     = (aprParse_ (aprText_ $h))
+    }
+    ## Shared kawamori key files and the tiers each one grants to (see KAWAMORI ROTATION above)
+    $kf = @(if(-not $setup){ confKeyFiles_ })
+    $in.keys = $kf.Count
+    $in.keyTiers = @(foreach($x in $kf){ ,([int[]]@(if($x.tiers){ $x.tiers }else{ 1,2,3 })) })
     w ' Checking the diamonds folder...' g
-    $rows = @(aprScan_ $old)
+    $in.rows = @(aprScan_ $in.old)
 
-    $r = @(confFormUi_ $cur $dbg $rows $old $tab $strict) | ?{ $_ -is [hashtable] } | Select -Last 1   ## (ignore any stray output)
-    if($null -eq $r){ w ' Nothing was changed.' y; Return }
+    $r = @(confFormUi_ $in) | ?{ $_ -is [hashtable] } | Select -Last 1   ## (ignore any stray output)
+    if($null -eq $r){
+        if($setup){
+            w "`n Setup was cancelled; nothing was saved. Run MACROSS.ps1 to start the setup again.`n" y
+            Remove-Variable dyrl_* -Force -Scope Global -ErrorAction SilentlyContinue
+            Exit
+        }
+        w ' Nothing was changed.' y; Return
+    }
 
+    if($setup){
+        $h['di1'] = gerwalk -e "$(Get-Random -Min 11111 -Max 99999)"
+        $h['di2'] = gerwalk -e "$(Get-Random -Min 11111 -Max 99999)"
+    }
     foreach($k in @($r.set.Keys)){ $h[$k] = gerwalk -e "$($r.set[$k])" }
-    $chg = aprDiff_ $old $r.apr
-    if($chg.Count){
+    foreach($k in @($r.raw.Keys)){ $h[$k] = $r.raw[$k] }          ## team key values (already encoded)
+    foreach($k in @($r.del)){ [void]$h.Remove($k) }
+    $chg = aprDiff_ $in.old $r.apr
+    if($setup -or $chg.Count){
         $v = if($r.apr.Count){ (@($r.apr.Keys) | Sort | %{ "$($_):$($r.apr[$_])" }) -join ',' }else{ 'none' }
         $h['apr'] = gerwalk -e $v
     }
-    try{ confSave_ $h $adminpw }
-    catch{ w "`n The changes were NOT saved: $($_.Exception.Message)" r; Return }
+    $pw = $(if($r.pw){ $r.pw }else{ $adminpw })
+    if(@($r.rotate).Count){ $h['krp'] = gerwalk -e "$(confStamp_)|$(@($r.rotate) -join ', ')" }   ## cleared once every key is rotated
+    w "`n Encrypting and saving the configuration..." g
+    try{ confSave_ $h $pw $adminpw }
+    catch{
+        w "`n The changes were NOT saved: $($_.Exception.Message)" r
+        if($setup){
+            w ' Hit ENTER to exit, then run MACROSS.ps1 to start the setup again.' g; Read-Host | Out-Null
+            Remove-Variable dyrl_* -Force -Scope Global -ErrorAction SilentlyContinue
+            Exit
+        }
+        Return
+    }
 
-    foreach($k in @($r.set.Keys)){
-        if($k -ne 'bl0'){ try{ errLog INFO 'MACROSS.config' "Config $k was updated by $USR" }catch{ } }
+    if(-not $setup){
+        foreach($k in @($r.set.Keys)){
+            if($k -ne 'bl0'){ try{ errLog INFO 'MACROSS.config' "Config $k was updated by $USR" }catch{ } }
+        }
+        foreach($k in @($r.del)){ try{ errLog INFO 'MACROSS.config' "Config $k was removed by $USR" }catch{ } }
+        if($r.pw){ try{ errLog INFO 'MACROSS.config' "The $a1_ was changed by $USR" -forward }catch{ } }
+        if($r.team -eq 'changed'){ try{ errLog INFO 'MACROSS.config' "Team passphrase changed by $env:USERDOMAIN\$env:USERNAME" }catch{ } }
+        if($r.team -eq 'new'){ try{ errLog WARN 'MACROSS.config' "New team key created by $env:USERDOMAIN\$env:USERNAME; keys need kawamori all -rewrap" -forward }catch{ } }
+        foreach($c in $chg){
+            $x = $c -replace '^\S+ '
+            try{ errLog INFO 'MACROSS.diamondAudit' "Approved diamond list changed by $USR`: $c`tsha256=$(if($r.apr.Contains($x)){ $r.apr[$x] }else{ 'none' })" -forward }catch{ }
+        }
     }
-    foreach($c in $chg){
-        $x = $c -replace '^\S+ '
-        try{ errLog INFO 'MACROSS.diamondAudit' "Approved diamond list changed by $USR`: $c`tsha256=$(if($r.apr.Contains($x)){ $r.apr[$x] }else{ 'none' })" -forward }catch{ }
+    w "`n Saved:" g
+    foreach($s in $r.summary){ w "   $s" g }
+    if($r.team -eq 'new' -and $in.tsk){
+        w "`n After MACROSS restarts, run:  kawamori all -rewrap" y
+        w ' (from an account that can open the keys: a tier member, or an enrolled account).' y
     }
-    w "`n Saved: $($r.summary -join '; ')" g
-    if($r.set.Count){
-        ## Same as upWrite: the settings are locked in at startup, so start fresh
+    if($setup){
+        w "`n`n Setup is complete. Run the MACROSS.ps1 script to start MACROSS.`n" g
+        pyPinNote_; w ''       ## the python checker hashes for validation.ps1
+        Remove-Variable dyrl_* -Force -Scope Global -ErrorAction SilentlyContinue
+        Exit
+    }
+    if(@($r.rotate).Count){
+        try{ errLog WARN 'MACROSS.config' "Removed from kawamori key tiers by $USR`: $(@($r.rotate) -join ', '); rotating every shared key" -forward }catch{ }
+        [void](confRotateNow_ $h $pw)
+    }
+    if($r.restart){
+        ## Settings, access tiers and keys are locked in at startup, so start fresh
         w "`n MACROSS loads its settings at startup, so it will close now. Run MACROSS.ps1 to start it again." y
         w ' Hit ENTER to exit.' g; Read-Host | Out-Null
         Remove-Variable dyrl_* -Force -Scope Global -ErrorAction SilentlyContinue
@@ -973,16 +352,20 @@ function confForm_([string]$adminpw,[ValidateSet('settings','diamonds')][string]
     Read-Host | Out-Null
 }
 
-## The form itself. $cur = current settings (decoded, without confFormSkip_ keys), $dbg = debug
-## restriction on/off, $rows = aprScan_ rows, $old = current NAME -> SHA256 approvals.
-## Returns @{ set = changed settings (plaintext); apr = new approvals; summary = list } or $null
+## The form itself. $in comes from confForm_ (current values, decoded; see there).
+## Returns @{ set = changed settings (plaintext); raw = team key values (already encoded);
+## del = removed keys; apr = new approvals; pw = new admin password or $null; team = 'none',
+## 'changed' or 'new'; restart = $true unless only approvals changed; summary = list }, or $null
 ## if cancelled. Nothing is saved here.
-function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$strict=$true){
+function confFormUi_($in){
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
-    $st = @{ result = $null }       ## (event handlers can't assign this function's variables)
-    $title = 'MACROSS Configuration'
+    $st = @{ result = $null; bulk = $false }       ## (event handlers can't assign this function's variables)
+    $setup = [bool]$in.setup
+    $cur = $in.cur; $dbg = [bool]$in.dbg; $strict = [bool]$in.strict; $rows = @($in.rows); $old = $in.old
+    $hasTeam = [bool]$in.tsk
+    $title = $(if($setup){ 'MACROSS Initial Setup' }else{ 'MACROSS Configuration' })
     $main = @('cre','hrn','con','log','fwd')
     $desc = @{
         cre = @('Default python','Path to a preferred python.exe (diamonds with .lang "python0" use it), or "none"')
@@ -991,12 +374,26 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$s
         log = @('Logs folder','Where MACROSS writes its logs; "none" disables logging')
         fwd = @('Log server','SIEM/log collector as <hostname|ip>:port, or "none"')
     }
+    $small = [System.Drawing.Font]::new('Consolas',8.25)
+    $mono = [System.Drawing.Font]::new('Consolas',10)
+    $note9 = [System.Drawing.Font]::new('Consolas',9)
+    $big = [System.Drawing.Font]::new('Tahoma',11,[System.Drawing.FontStyle]::Bold)
+    $shade = [System.Drawing.Color]::FromArgb(170,0,0,0)      ## behind text, so it reads over the background image
+
+    ## Background and logo (from the original setup wizard)
+    $img = @{}
+    foreach($nm in @('background','icon')){
+        try{ $img[$nm] = [System.Drawing.Image]::FromStream([IO.MemoryStream]::new([Convert]::FromBase64String((Get-Content -Raw "$dyrl_MACROSS\corefuncs\resources\$nm.bimg")))) }
+        catch{ $img[$nm] = $null }
+    }
+
     $mkLabel = {
         param($parent,$text,$x,$y,$w,$h,$color='YELLOW',$font=$null)
         $l = New-Object System.Windows.Forms.Label
         $l.Location = New-Object System.Drawing.Point($x,$y)
         $l.Size = New-Object System.Drawing.Size($w,$h)
         $l.ForeColor = $color
+        $l.BackColor = $shade
         if($font){ $l.Font = $font }
         $l.Text = $text
         $parent.Controls.Add($l)
@@ -1013,39 +410,78 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$s
         $parent.Controls.Add($b)
         $b
     }
-    $small = [System.Drawing.Font]::new('Consolas',8.25)
+    $mkBox = {
+        param($parent,$x,$y,$w,[bool]$secret=$false)
+        $b = New-Object System.Windows.Forms.TextBox
+        $b.Location = New-Object System.Drawing.Point($x,$y)
+        $b.Size = New-Object System.Drawing.Size($w,22)
+        $b.Font = $mono
+        $b.UseSystemPasswordChar = $secret
+        $parent.Controls.Add($b)
+        $b
+    }
+    $mkPage = {
+        param($tc,$text)
+        $p = New-Object System.Windows.Forms.TabPage
+        $p.Text = $text
+        $p.UseVisualStyleBackColor = $false
+        $p.BackColor = 'BLACK'
+        if($img.background){ $p.BackgroundImage = $img.background; $p.BackgroundImageLayout = 'Stretch' }
+        $tc.TabPages.Add($p)
+        $p
+    }
 
     $f = New-Object System.Windows.Forms.Form
     $f.Text = $title
     $f.Font = [System.Drawing.Font]::new('Tahoma',9.5)
     $f.ForeColor = 'WHITE'
     $f.BackColor = 'BLACK'
-    $f.ClientSize = New-Object System.Drawing.Size(1310,640)
+    if($img.background){ $f.BackgroundImage = $img.background; $f.BackgroundImageLayout = 'Stretch' }
+    $f.ClientSize = New-Object System.Drawing.Size(1310,700)
     $f.FormBorderStyle = 'FixedDialog'
     $f.MaximizeBox = $false
     $f.StartPosition = 'CenterScreen'
 
+    if($img.icon){
+        $logo = New-Object System.Windows.Forms.PictureBox
+        $logo.Location = New-Object System.Drawing.Point(10,6)
+        $logo.Size = New-Object System.Drawing.Size(120,42)
+        $logo.SizeMode = 'Zoom'
+        $logo.BackColor = 'Transparent'
+        $logo.Image = $img.icon
+        $f.Controls.Add($logo)
+    }
+    if($setup){
+        $htxt = "INITIAL SETUP: fill in each tab, then click SAVE. The Settings tab and the Security tab ($a1_ and team passphrase) are required.`nThe config will be created in: $($in.where)"
+    }
+    else{
+        $htxt = "Config: $($in.where)`nSaving changes to Settings, Security or Access closes MACROSS (they're loaded at startup). Diamond approvals apply right away."
+    }
+    [void](& $mkLabel $f $htxt 145 8 1155 40 'YELLOW' $note9)
+
     $tabs = New-Object System.Windows.Forms.TabControl
-    $tabs.Location = New-Object System.Drawing.Point(10,8)
-    $tabs.Size = New-Object System.Drawing.Size(1290,582)
+    $tabs.Location = New-Object System.Drawing.Point(10,56)
+    $tabs.Size = New-Object System.Drawing.Size(1290,600)
     $f.Controls.Add($tabs)
-    $tSet = New-Object System.Windows.Forms.TabPage
-    $tSet.Text = 'Settings'
-    $tSet.BackColor = 'BLACK'
-    $tDia = New-Object System.Windows.Forms.TabPage
-    $tDia.Text = 'Diamond scripts'
-    $tDia.BackColor = 'BLACK'
-    $tabs.TabPages.Add($tSet)
-    $tabs.TabPages.Add($tDia)
-    if($tab -eq 'diamonds'){ $tabs.SelectedTab = $tDia }
+    $tSet = & $mkPage $tabs 'Settings'
+    $tSec = & $mkPage $tabs 'Security'
+    $tAcc = & $mkPage $tabs 'Access'
+    $tDia = & $mkPage $tabs 'Diamond scripts'
+    switch($in.tab){
+        'security'{ $tabs.SelectedTab = $tSec }
+        'access'  { $tabs.SelectedTab = $tAcc }
+        'diamonds'{ $tabs.SelectedTab = $tDia }
+    }
 
     ##############  Settings tab  ##############
-    [void](& $mkLabel $tSet ("Passwords, the team passphrase and the user/GPO tier lists are changed from the config menu (options 1, 4 and 3).`n" +
-        'Saving changed settings closes MACROSS: they are loaded at startup. "keep" restores a path''s default.') 6 6 1270 36 'YELLOW' $small)
+    [void](& $mkLabel $tSet ('"none" turns a setting off; "keep" restores a path''s default.' +
+        "`nCustom settings are for your own diamonds (they read them from `$dyrl_CONF); " +
+        $(if($setup){ 'add them with "Add setting".' }else{ '"Remove" deletes one when you SAVE.' })) 6 6 1270 36 'YELLOW' $small)
     $pnl = New-Object System.Windows.Forms.Panel
     $pnl.Location = New-Object System.Drawing.Point(6,46)
-    $pnl.Size = New-Object System.Drawing.Size(1270,460)
+    $pnl.Size = New-Object System.Drawing.Size(1270,470)
     $pnl.AutoScroll = $true
+    $pnl.BackColor = 'Transparent'
     $tSet.Controls.Add($pnl)
     $fields = New-Object System.Collections.ArrayList
     $sy = @{ y = 6 }
@@ -1053,14 +489,14 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$s
     $addRow = {
         param($k,$kind)
         $y = $sy.y
-        $fd = @{ key = $k; kind = $kind; keybox = $null; box = $null }
+        $fd = @{ key = $k; kind = $kind; keybox = $null; box = $null; removed = $false }
         if($kind -eq 'new'){
             [void](& $mkLabel $pnl 'New index:' 6 ($y + 3) 90 20)
             $kb = New-Object System.Windows.Forms.TextBox
             $kb.Location = New-Object System.Drawing.Point(100,$y)
             $kb.Size = New-Object System.Drawing.Size(70,22)
             $kb.MaxLength = 3
-            $kb.Font = [System.Drawing.Font]::new('Consolas',10)
+            $kb.Font = $mono
             $pnl.Controls.Add($kb)
             $fd.keybox = $kb
             $note = '3 lower-case letters/digits, then the value'
@@ -1073,11 +509,32 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$s
         $tb = New-Object System.Windows.Forms.TextBox
         $tb.Location = New-Object System.Drawing.Point(185,$y)
         $tb.Size = New-Object System.Drawing.Size(560,22)
-        $tb.Font = [System.Drawing.Font]::new('Consolas',10)
+        $tb.Font = $mono
         if($kind -ne 'new'){ $tb.Text = "$($cur[$k])" }
         $pnl.Controls.Add($tb)
         $fd.box = $tb
-        [void](& $mkLabel $pnl $note 755 ($y + 4) 480 18 'SILVER' $small)
+        $nx = 755
+        if($kind -eq 'new' -or -not $desc[$k]){
+            ## custom settings can be removed (a new row's button just drops it)
+            $rb = New-Object System.Windows.Forms.Button
+            $rb.Text = 'Remove'
+            $rb.Location = New-Object System.Drawing.Point(755,($y - 1))
+            $rb.Size = New-Object System.Drawing.Size(75,24)
+            $rb.ForeColor = 'YELLOW'
+            $rb.BackColor = 'MAROON'
+            $rb.Tag = $fd
+            $rb.Add_Click({
+                param($s,$e)
+                $d = $s.Tag
+                $d.removed = -not $d.removed
+                $d.box.Enabled = -not $d.removed
+                if($d.keybox){ $d.keybox.Enabled = -not $d.removed }
+                $s.Text = $(if($d.removed){ 'Undo' }else{ 'Remove' })
+            })
+            $pnl.Controls.Add($rb)
+            $nx = 840
+        }
+        [void](& $mkLabel $pnl $note $nx ($y + 1) (1235 - $nx) 28 'SILVER' $small)
         [void]$fields.Add($fd)
         $sy.y = $y + 32
         $tb
@@ -1087,7 +544,8 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$s
     $cb.Location = New-Object System.Drawing.Point(185,$sy.y)
     $cb.Size = New-Object System.Drawing.Size(560,24)
     $cb.ForeColor = 'YELLOW'
-    $cb.Text = 'Restrict full debugging access with admin password'
+    $cb.BackColor = $shade
+    $cb.Text = "Restrict full debugging access with the $a1_"
     $cb.Checked = $dbg
     $pnl.Controls.Add($cb)
     [void](& $mkLabel $pnl 'Debugging (dbg)' 6 ($sy.y + 3) 175 20)
@@ -1097,28 +555,304 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$s
     $cs.Location = New-Object System.Drawing.Point(185,$sy.y)
     $cs.Size = New-Object System.Drawing.Size(560,24)
     $cs.ForeColor = 'YELLOW'
+    $cs.BackColor = $shade
     $cs.Text = 'Refuse unapproved python diamonds that can reach protected functions'
     $cs.Checked = $strict
     $pnl.Controls.Add($cs)
     [void](& $mkLabel $pnl 'Strict python (str)' 6 ($sy.y + 3) 175 20)
-    [void](& $mkLabel $pnl 'Uncheck on a single-user/home network to only log them' 755 ($sy.y + 4) 480 18 'SILVER' $small)
+    [void](& $mkLabel $pnl 'Uncheck on a single-user/home network to only log them' 755 ($sy.y + 4) 480 16 'SILVER' $small)
     [void]$fields.Add(@{ key = 'str'; kind = 'check'; box = $cs })
     $sy.y += 36
     foreach($k in @($cur.Keys)){ if($k -notIn $main){ [void](& $addRow $k 'text') } }
 
-    $bNew = & $mkButton $tSet 'Add setting' 6 514 130
+    $bNew = & $mkButton $tSet 'Add setting' 6 524 130
     $bNew.Add_Click({
         $pnl.AutoScrollPosition = New-Object System.Drawing.Point(0,0)    ## (rows are placed from the top)
         $tb = & $addRow '' 'new'
+        & $zoomApply                            ## (the new row at the current text size)
         $fields[$fields.Count - 1].keybox.Focus()
         $pnl.ScrollControlIntoView($tb)
     })
 
+    ##############  Security tab  ##############
+    $sec = @{}
+    [void](& $mkLabel $tSec "Admin $p1_" 6 8 600 22 'YELLOW' $big)
+    [void](& $mkLabel $tSec $(if($setup){ "Needed to open this form later, and to restore a computer's access to the config. Keep it somewhere safe." }
+        else{ "Leave both boxes empty to keep the current $p1_." }) 6 34 1260 18 'SILVER' $small)
+    [void](& $mkLabel $tSec $(if($setup){ "Admin $p1_" }else{ "New admin $p1_" }) 6 63 200 20)
+    $sec.ap1 = & $mkBox $tSec 210 60 300 $true
+    [void](& $mkLabel $tSec 'Confirm' 6 95 200 20)
+    $sec.ap2 = & $mkBox $tSec 210 92 300 $true
+    $sec.ast = & $mkLabel $tSec '' 525 63 740 50 'ORANGE' $note9
+
+    $y = 150
+    [void](& $mkLabel $tSec 'Team passphrase' 6 $y 600 22 'YELLOW' $big)
+    [void](& $mkLabel $tSec ("Protected keys (kawamori) are created with a team key, so analysts never choose a passphrase themselves. The team passphrase is only`n" +
+        "needed to enroll local/non-AD accounts and to recover keys: 12+ characters, different from the $a1_.") 6 ($y + 26) 1260 32 'SILVER' $small)
+    $y += 66
+    if($hasTeam){
+        foreach($rd in @(
+            @('rbKeep','Keep the current team key and passphrase'),
+            @('rbChg','Change the team passphrase (same key: existing keys keep working)'),
+            @('rbNew','Create a NEW team key (forgotten passphrase, or someone who knew it has left; run "kawamori all -rewrap" after MACROSS restarts)'))){
+            $rb = New-Object System.Windows.Forms.RadioButton
+            $rb.Location = New-Object System.Drawing.Point(6,$y)
+            $rb.Size = New-Object System.Drawing.Size(1260,24)
+            $rb.ForeColor = 'YELLOW'
+            $rb.BackColor = $shade
+            $rb.Text = $rd[1]
+            $tSec.Controls.Add($rb)
+            $sec[$rd[0]] = $rb
+            $y += 26
+        }
+        $sec.rbKeep.Checked = $true
+        $y += 10
+        [void](& $mkLabel $tSec 'Current passphrase' 6 ($y + 3) 200 20)
+        $sec.tpc = & $mkBox $tSec 210 $y 300 $true
+        $y += 32
+    }
+    elseif(-not $setup){
+        [void](& $mkLabel $tSec "No team key has been set up yet, so protected keys can't be created. Leave these empty to skip it for now." 6 $y 1260 18 'ORANGE' $small)
+        $y += 26
+    }
+    [void](& $mkLabel $tSec $(if($hasTeam){ 'New passphrase' }else{ 'Team passphrase' }) 6 ($y + 3) 200 20)
+    $sec.tp1 = & $mkBox $tSec 210 $y 300 $true
+    [void](& $mkLabel $tSec 'Confirm passphrase' 6 ($y + 35) 200 20)
+    $sec.tp2 = & $mkBox $tSec 210 ($y + 32) 300 $true
+    $sec.tst = & $mkLabel $tSec '' 525 ($y + 3) 740 50 'ORANGE' $note9
+
+    ## 'keep' (no change / skipped), 'change' (same key, new passphrase) or 'new' (new team key)
+    $teamMode = {
+        if($sec.rbChg -and $sec.rbChg.Checked){ 'change' }
+        elseif($sec.rbNew -and $sec.rbNew.Checked){ 'new' }
+        elseif($sec.rbKeep){ 'keep' }
+        elseif($setup -or "$($sec.tp1.Text)$($sec.tp2.Text)"){ 'new' }
+        else{ 'keep' }
+    }
+    ## @(ok, message)
+    $chkAdmin = {
+        $a = "$($sec.ap1.Text)"; $b = "$($sec.ap2.Text)"
+        if(-not $setup -and -not $a -and -not $b){ Return @($true,"The current $p1_ is kept.") }
+        if(-not $a){ Return @($false,"Enter the $a1_.") }
+        if($a -cne $b){ Return @($false,'Type it again in "Confirm".') }
+        Return @($true,'OK. Keep it somewhere safe.')
+    }
+    $chkTeam = {
+        $m = & $teamMode
+        if($m -eq 'keep'){
+            Return @($true,$(if($hasTeam){ 'The team key is not changed.' }else{ "Skipped: keys can't be created until a team passphrase is set." }))
+        }
+        $p = "$($sec.tp1.Text)"
+        $adm = $(if($sec.ap1.Text){ "$($sec.ap1.Text)" }else{ "$($in.adminpw)" })
+        if($m -eq 'change' -and -not $sec.tpc.Text){ Return @($false,'Enter the current team passphrase.') }
+        if($p.Length -lt 12){ Return @($false,"12+ characters ($($p.Length) so far).") }
+        if($adm -and $p -ceq $adm){ Return @($false,"Must be different from the $a1_.") }
+        if($p -cne $sec.tp2.Text){ Return @($false,'Type it again in "Confirm passphrase".') }
+        Return @($true,'OK. Keep it somewhere safe.')
+    }
+    $showSec = {
+        $m = & $teamMode
+        if($sec.tpc){ $sec.tpc.Enabled = ($m -eq 'change') }
+        if($sec.rbKeep){ $sec.tp1.Enabled = ($m -ne 'keep'); $sec.tp2.Enabled = ($m -ne 'keep') }
+        $a = & $chkAdmin
+        $sec.ast.Text = $a[1]; $sec.ast.ForeColor = $(if($a[0]){ 'LIGHTGREEN' }else{ 'ORANGE' })
+        $t = & $chkTeam
+        $sec.tst.Text = $t[1]; $sec.tst.ForeColor = $(if($t[0]){ 'LIGHTGREEN' }else{ 'ORANGE' })
+    }
+    foreach($bx in @($sec.ap1,$sec.ap2,$sec.tpc,$sec.tp1,$sec.tp2)){ if($bx){ $bx.Add_TextChanged($showSec) } }
+    foreach($rb in @($sec.rbKeep,$sec.rbChg,$sec.rbNew)){ if($rb){ $rb.Add_CheckedChanged($showSec) } }
+    & $showSec
+
+    ##############  Access tab  ##############
+    $cbU = New-Object System.Windows.Forms.CheckBox
+    $cbU.Location = New-Object System.Drawing.Point(6,6)
+    $cbU.Size = New-Object System.Drawing.Size(1260,24)
+    $cbU.ForeColor = 'YELLOW'
+    $cbU.BackColor = $shade
+    $cbU.Text = 'Turn on access control: only the users in these tiers can run MACROSS'
+    $cbU.Checked = [bool]$in.uac
+    $tAcc.Controls.Add($cbU)
+    [void](& $mkLabel $tAcc ("Each tier is one list: GPO members, other domain accounts and local accounts together. To use a GPO, enter its name and click 'Look up'.`n" +
+        "Blue = added by hand: kept in the tier even when not in the GPO. Orange = in the tier, but no longer in the GPO (starts unchecked).`n" +
+        "Green = new in the GPO since the last save (starts unchecked). Only checked names are saved in the tier.") 6 34 1270 48 'SILVER' $small)
+    $tt = New-Object System.Windows.Forms.TabControl
+    $tt.Location = New-Object System.Drawing.Point(6,88)
+    $tt.Size = New-Object System.Drawing.Size(1270,476)
+    $tAcc.Controls.Add($tt)
+
+    ## Source of a name in a tier list: label, color, note
+    $srcInfo = @{
+        gpo    = @('GPO','WHITE','')
+        new    = @('new in GPO','LIGHTGREEN','Not in this tier yet')
+        manual = @('added by hand','LIGHTSKYBLUE','')
+        left   = @('not in GPO','ORANGE','In this tier, but no longer in the GPO')
+    }
+    $setSrc = {
+        param($it,[string]$src)
+        $it.Tag = $src
+        $it.SubItems[1].Text = $srcInfo[$src][0]
+        $it.SubItems[2].Text = $srcInfo[$src][2]
+        $it.ForeColor = $srcInfo[$src][1]
+    }
+    $addItem = {
+        param($lv,[string]$name,[string]$src,[bool]$on)
+        $it = New-Object System.Windows.Forms.ListViewItem($name)
+        [void]$it.SubItems.Add('')
+        [void]$it.SubItems.Add('')
+        & $setSrc $it $src
+        $it.Checked = $on
+        [void]$lv.Items.Add($it)
+    }
+    $acc = @{}
+    $setCount = {
+        param($k)
+        $t = $acc[$k]
+        $t.page.Text = "$(confTierLabel_ $k) ($($t.lv.CheckedItems.Count))"
+    }
+    $setNote = {
+        param($t,$text,$color='SILVER')
+        $t.note.Text = $text; $t.note.ForeColor = $color
+    }
+    ## Fill a tier's list from a GPO lookup. Names added by hand keep their state; current members
+    ## still in the GPO stay checked; members who left the GPO and new GPO members start unchecked.
+    ## A GPO that's new for the tier (or changed) starts with all its members checked.
+    $rebuild = {
+        param($t,$mem,[string]$gn)
+        $fresh = ($gn -ne $t.saved)
+        $man = [ordered]@{}
+        foreach($it in @($t.lv.Items)){ if($it.Tag -eq 'manual'){ $man[$it.Text.ToLower()] = @($it.Text,$it.Checked) } }
+        $was = @{}; foreach($nm in $t.names){ $was[$nm.ToLower()] = $true }
+        $inG = @{}; foreach($m in $mem){ $inG["$m".ToLower()] = $true }
+        $st.bulk = $true
+        $t.lv.BeginUpdate()
+        try{
+            $t.lv.Items.Clear()
+            foreach($m in @($mem | Sort)){
+                $lk = "$m".ToLower()
+                if($man.Contains($lk)){ & $addItem $t.lv $man[$lk][0] 'manual' $man[$lk][1] }
+                elseif($fresh -or $was.ContainsKey($lk)){ & $addItem $t.lv "$m" 'gpo' $true }
+                else{ & $addItem $t.lv "$m" 'new' $false }
+            }
+            foreach($lk in @($man.Keys)){ if(-not $inG.ContainsKey($lk)){ & $addItem $t.lv $man[$lk][0] 'manual' $man[$lk][1] } }
+            foreach($nm in @($t.names | Sort)){
+                $lk = $nm.ToLower()
+                if(-not $inG.ContainsKey($lk) -and -not $man.Contains($lk)){ & $addItem $t.lv $nm 'left' $false }
+            }
+        }
+        finally{ $t.lv.EndUpdate(); $st.bulk = $false }
+        & $setCount $t.key
+    }
+    $lookup = {
+        param($s,$e)
+        $t = $acc[$s.Tag]
+        $gn = "$($t.gpo.Text)".Trim()
+        if(-not $gn){ & $setNote $t 'Enter a GPO name first.' 'ORANGE'; Return }
+        if(-not (Get-Command Get-ADGroupMember -ErrorAction SilentlyContinue)){
+            & $setNote $t 'GPO lookups need the RSAT ActiveDirectory module, which is not installed on this computer. You can still add names by hand.' 'ORANGE'
+            Return
+        }
+        & $setNote $t "Looking up $gn..."
+        $t.note.Refresh()
+        $f.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        try{ $mem = @(findUsers $gn | ?{ $_ }) }finally{ $f.Cursor = [System.Windows.Forms.Cursors]::Default }
+        if(-not $mem.Count){ & $setNote $t "No users found in `"$gn`" (check the name; the console shows any error). Nothing was changed." 'ORANGE'; Return }
+        & $rebuild $t $mem $gn
+        $t.looked = $gn
+        $nn = @($t.lv.Items | ?{ $_.Tag -eq 'new' }).Count
+        $nl = @($t.lv.Items | ?{ $_.Tag -eq 'left' }).Count
+        & $setNote $t "$($mem.Count) users in `"$gn`". New in the GPO: $nn. No longer in the GPO: $nl." 'LIGHTGREEN'
+    }
+    $setAll = {
+        param($s,[bool]$on)
+        $t = $acc[$s.Tag]
+        $st.bulk = $true
+        $t.lv.BeginUpdate()
+        try{ foreach($it in @($t.lv.Items)){ $it.Checked = $on } }
+        finally{ $t.lv.EndUpdate(); $st.bulk = $false }
+        & $setCount $t.key
+    }
+    ## Names typed in the add box (commas or new lines between them). A name already in the list is
+    ## marked as added by hand, so it's kept even if it leaves the GPO.
+    $addNames = {
+        param($s,$e)
+        $t = $acc[$s.Tag]
+        $bad = New-Object System.Collections.ArrayList
+        $n = 0
+        foreach($x in @("$($t.add.Text)" -split '[,;\r\n]+')){
+            $nm = ("$x".Trim() -replace '^.*\\').Trim()       ## MACROSS matches bare account names
+            if(-not $nm){ Continue }
+            if($nm -eq 'none' -or $nm -match '[/\[\]:;|=,+*?<>@"]'){ [void]$bad.Add($nm); Continue }
+            $it = @($t.lv.Items | ?{ $_.Text -eq $nm }) | Select -First 1
+            if($it){ & $setSrc $it 'manual'; $it.Checked = $true }
+            else{ & $addItem $t.lv $nm 'manual' $true }
+            $n++
+        }
+        $t.add.Text = ''
+        & $setCount $t.key
+        if($bad.Count){ & $setNote $t "Not added (not a valid account name): $($bad -join ', ')" 'ORANGE' }
+        elseif($n){ & $setNote $t "Added by hand: $n name(s)." 'LIGHTGREEN' }
+    }
+
+    foreach($k in (confTierKeys_)){
+        $pg = & $mkPage $tt (confTierLabel_ $k)
+        $t = @{ key = $k; page = $pg; saved = "$($in.gpo[$k])"; looked = "$($in.gpo[$k])"; names = @($in.tiers[$k]) }
+        [void](& $mkLabel $pg 'GPO:' 6 11 45 20)
+        $t.gpo = & $mkBox $pg 55 8 380
+        $t.gpo.Text = $t.saved
+        $b = & $mkButton $pg 'Look up' 445 5 110
+        $b.Tag = $k
+        $b.Add_Click($lookup)
+        $t.note = & $mkLabel $pg '' 565 4 690 36 'SILVER' $small
+
+        $lv = New-Object System.Windows.Forms.ListView
+        $lv.Location = New-Object System.Drawing.Point(6,42)
+        $lv.Size = New-Object System.Drawing.Size(1250,318)
+        $lv.View = 'Details'
+        $lv.CheckBoxes = $true
+        $lv.FullRowSelect = $true
+        $lv.HideSelection = $false
+        $lv.BackColor = 'BLACK'
+        $lv.ForeColor = 'WHITE'
+        $lv.Font = $mono
+        [void]$lv.Columns.Add('Name',320)
+        [void]$lv.Columns.Add('Source',160)
+        [void]$lv.Columns.Add('Note',740)
+        $lv.Tag = $k
+        $pg.Controls.Add($lv)
+        $t.lv = $lv
+
+        $b = & $mkButton $pg 'Check all' 6 368 110
+        $b.Tag = $k
+        $b.Add_Click({ param($s,$e) & $setAll $s $true })
+        $b = & $mkButton $pg 'Uncheck all' 122 368 110
+        $b.Tag = $k
+        $b.Add_Click({ param($s,$e) & $setAll $s $false })
+        $t.add = & $mkBox $pg 250 372 420
+        $t.add.Tag = $k
+        $t.add.Add_KeyDown({ param($s,$e) if($e.KeyCode -eq 'Return'){ $e.SuppressKeyPress = $true; & $addNames $s $e } })
+        $b = & $mkButton $pg 'Add user(s)' 680 368 130
+        $b.Tag = $k
+        $b.Add_Click($addNames)
+        [void](& $mkLabel $pg ('Add: separate several names with commas. "DOMAIN\" is removed (MACROSS matches bare account names). Adding a name' +
+            "`nthat's already listed marks it as added by hand, so it stays in the tier even if it leaves the GPO.") 6 406 1250 36 'SILVER' $small)
+
+        $acc[$k] = $t
+        $mset = @{}
+        foreach($x in ("$($in.man[$k])" -split ',')){ if($x.Trim()){ $mset[$x.Trim().ToLower()] = $true } }
+        foreach($nm in $t.names){
+            & $addItem $lv $nm $(if(-not $t.saved -or $mset.ContainsKey($nm.ToLower())){ 'manual' }else{ 'gpo' }) $true
+        }
+        if($t.saved){ & $setNote $t "Saved members of `"$($t.saved)`". Click 'Look up' to compare them with the GPO's current members." }
+        $lv.Add_ItemChecked({ param($s,$e) if(-not $st.bulk){ & $setCount $s.Tag } })
+        & $setCount $k
+    }
+
     ##############  Diamond scripts tab  ##############
-    [void](& $mkLabel $tDia ("Check 'Approve' to allow a script; its approved hash must match the file. Unapproved python that can reach protected`n" +
+    [void](& $mkLabel $tDia ($(if($setup){ "Every diamond script already installed is approved; uncheck any you don't want. " }else{ '' }) +
+        "Check 'Approve' to allow a script; its approved hash must match the file.`nUnapproved python that can reach protected " +
         $(if($strict){ "functions (Protected = yes, shown in red) is refused at launch; other unapproved scripts run, but are logged.`n" }
           else{ "functions (Protected = yes) would be refused in strict mode, which is OFF (Settings tab): they run, but are logged.`n" }) +
-        'Review the code before approving it ("View code"). Approval changes apply as soon as you SAVE.') 6 6 1270 46 'YELLOW' ([System.Drawing.Font]::new('Consolas',9)))
+        'Review the code before approving it ("View code"). Approval changes apply as soon as you SAVE.') 6 6 1270 46 'YELLOW' $note9)
 
     $g = New-Object System.Windows.Forms.DataGridView
     $g.Location = New-Object System.Drawing.Point(6,56)
@@ -1146,8 +880,9 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$s
     $ca = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
     $ca.Name = 'ok'; $ca.HeaderText = 'Approve'; $ca.Width = 65; $ca.SortMode = 'NotSortable'
     [void]$g.Columns.Add($ca)
-    foreach($c in @(@('name','Diamond',150,$false),@('lang','Type',85,$true),@('status','Status',100,$true),
-                    @('prot','Protected',75,$true),@('apr','Approved SHA256',385,$false),@('cur','Current SHA256 (file)',385,$true))){
+    $g.AutoSizeRowsMode = 'AllCells'                ## (rows follow the text size)
+    foreach($c in @(@('name','Diamond',150,$false),@('lang','Type',80,$true),@('status','Status',100,$true),
+                    @('prot','Protected',75,$true),@('apr','Approved SHA256',397,$false),@('cur','Current SHA256 (file)',397,$true))){
         $col = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
         $col.Name = $c[0]; $col.HeaderText = $c[1]; $col.Width = $c[2]; $col.ReadOnly = $c[3]
         $col.SortMode = 'NotSortable'
@@ -1179,14 +914,16 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$s
     foreach($r in $rows){
         $row = $g.Rows[$g.Rows.Add()]
         $row.Tag = $r.Path                  ## $null when the file is missing
-        $row.Cells['ok'].Value = [bool]$r.Approved
+        $aok = [bool]$r.Approved; $ahash = "$($r.Approved)"
+        if($setup -and $r.Path -and $r.SHA256){ $aok = $true; $ahash = "$($r.SHA256)" }    ## (setup approves what's installed)
+        $row.Cells['ok'].Value = $aok
         $row.Cells['name'].Value = "$($r.Name)"
         $row.Cells['name'].ReadOnly = [bool]$r.Path
         $row.Cells['lang'].Value = "$($r.Lang)"
         $row.Cells['prot'].Value = $(if($null -eq $r.Protect){ '' }elseif($r.Protect){ 'yes' }else{ 'no' })
         $row.Cells['prot'].Style.ForeColor = $(if($row.Cells['prot'].Value -eq 'yes'){ 'LIGHTGREEN' }else{ 'TOMATO' })
         if(@($r.Why).Count){ $row.Cells['prot'].ToolTipText = (@($r.Why) -join "`n") }
-        $row.Cells['apr'].Value = "$($r.Approved)"
+        $row.Cells['apr'].Value = $ahash
         $row.Cells['cur'].Value = "$($r.SHA256)"
         & $status $row
     }
@@ -1257,26 +994,33 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$s
     })
 
     ##############  Save / cancel  ##############
-    $bSave = & $mkButton $f 'SAVE' 1050 600 120
-    $bCancel = & $mkButton $f 'CANCEL' 1180 600 120
-    $bCancel.Add_Click({ $f.Close() })
+    $bSave = & $mkButton $f 'SAVE' 1050 664 120
+    $bCancel = & $mkButton $f 'CANCEL' 1180 664 120
+    $bCancel.Add_Click({
+        if($setup){
+            $q = [System.Windows.Forms.MessageBox]::Show('Cancel the setup? Nothing is saved, and MACROSS will close.',$title,'YesNo','Question')
+            if("$q" -ne 'Yes'){ Return }
+        }
+        $f.Close()
+    })
     $bSave.Add_Click({
         [void]$g.EndEdit()
-        $bad = mkList
-        $sum = mkList
+        $bad = New-Object System.Collections.ArrayList     ## @(tab page, message)
+        $warn = New-Object System.Collections.ArrayList
+        $sum = New-Object System.Collections.ArrayList
+        $set = @{}; $raw = @{}; $del = New-Object System.Collections.ArrayList
 
         ## Settings
-        $set = @{}
         foreach($fd in $fields){
             if($fd.kind -eq 'check' -and $fd.key -eq 'str'){
-                if($fd.box.Checked -ne $strict){
+                if($setup -or $fd.box.Checked -ne $strict){
                     $set['str'] = $(if($fd.box.Checked){ '1' }else{ '0' })
                     [void]$sum.Add("strict python checks $(if($fd.box.Checked){ 'on' }else{ 'off' })")
                 }
                 Continue
             }
             if($fd.kind -eq 'check'){
-                if($fd.box.Checked -ne $dbg){
+                if($setup -or $fd.box.Checked -ne $dbg){
                     $d = if($fd.box.Checked){ returnDefault dbg }else{ returnDefault -b }
                     $set['dbg'] = [string]$d[1]; $set['bl0'] = [string]$d[0]
                     [void]$sum.Add("debug restriction $(if($fd.box.Checked){ 'on' }else{ 'off' })")
@@ -1284,18 +1028,87 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$s
                 Continue
             }
             $k = if($fd.kind -eq 'new'){ "$($fd.keybox.Text)".Trim() }else{ $fd.key }
+            if($fd.removed){
+                if($fd.kind -ne 'new'){ [void]$del.Add($k); [void]$sum.Add("removed $k") }
+                Continue
+            }
             $v = "$($fd.box.Text)".Trim()
             if($fd.kind -eq 'new'){
                 if(-not $k -and -not $v){ Continue }        ## unused new row
-                if($k -cnotMatch '^[a-z0-9]{3}$'){ [void]$bad.Add("'$k': a setting's index must be 3 lower-case letters or digits"); Continue }
-                if($k -in (confFormSkip_) -or $k -in $main -or $cur.Contains($k) -or $set.ContainsKey($k)){ [void]$bad.Add("'$k' is already used"); Continue }
+                if($k -cnotMatch '^[a-z0-9]{3}$'){ [void]$bad.Add(@($tSet,"'$k': a setting's index must be 3 lower-case letters or digits")); Continue }
+                if($k -in (confFormSkip_) -or $k -in $main -or $cur.Contains($k) -or $set.ContainsKey($k)){ [void]$bad.Add(@($tSet,"'$k' is already used")); Continue }
             }
             if($v -eq 'keep' -and $k -in $main){ $v = [string](returnDefault $k) }
-            if($v -eq ''){ [void]$bad.Add("$k`: enter a value (or `"none`")"); Continue }
+            if($v -eq ''){ [void]$bad.Add(@($tSet,"$k`: enter a value (or `"none`")")); Continue }
             if($k -eq 'fwd' -and $v -ne 'none' -and $v -notMatch '^[\w\.\-]+:\d{1,5}$'){
-                [void]$bad.Add('Log server must be <hostname|ip>:port (e.g. siem.corp.local:514), or "none"'); Continue
+                [void]$bad.Add(@($tSet,'Log server must be <hostname|ip>:port (e.g. siem.corp.local:514), or "none"')); Continue
             }
-            if($fd.kind -eq 'new' -or $v -cne "$($cur[$k])"){ $set[$k] = $v; [void]$sum.Add("$k = $v") }
+            if($setup -or $fd.kind -eq 'new' -or $v -cne "$($cur[$k])"){ $set[$k] = $v; [void]$sum.Add("$k = $v") }
+        }
+
+        ## Security
+        $a = & $chkAdmin
+        if(-not $a[0]){ [void]$bad.Add(@($tSec,$a[1])) }
+        $tm = & $teamMode
+        $tc = & $chkTeam
+        if(-not $tc[0]){ [void]$bad.Add(@($tSec,"Team passphrase: $($tc[1])")) }
+        $pw = $null
+        if($sec.ap1.Text){ $pw = "$($sec.ap1.Text)"; [void]$sum.Add($(if($setup){ "$a1_ set" }else{ "$a1_ changed" })) }
+        if($tm -eq 'change'){ [void]$sum.Add('team passphrase changed (same team key)') }
+        elseif($tm -eq 'new'){ [void]$sum.Add($(if($hasTeam){ 'NEW team key (run "kawamori all -rewrap" after MACROSS restarts)' }else{ 'team key created' })) }
+
+        ## Access
+        $gpoMap = @{}; $manMap = @{}; $everyone = @{}
+        ## names per tier number (user + admin list), before and after: a key grants to its tiers' lists
+        $oldT = @{ 1 = @{}; 2 = @{}; 3 = @{} }; $newT = @{ 1 = @{}; 2 = @{}; 3 = @{} }
+        foreach($k in (confTierKeys_)){
+            $t = $acc[$k]
+            $gn = "$($t.gpo.Text)".Trim()
+            if($gn -and $gn -ne $t.looked){ [void]$bad.Add(@($tAcc,"$(confTierLabel_ $k): click 'Look up' for the GPO `"$gn`" (or clear the GPO box).")); Continue }
+            $on = @($t.lv.Items | ?{ $_.Checked })
+            $names = New-Object System.Collections.ArrayList
+            $seen = @{}
+            foreach($it in $on){
+                $lk = $it.Text.ToLower()
+                if(-not $seen.ContainsKey($lk)){ $seen[$lk] = $true; $everyone[$lk] = $true; [void]$names.Add($it.Text) }
+            }
+            if($gn){
+                $gpoMap[$k] = $gn
+                $manMap[$k] = (@($on | ?{ $_.Tag -eq 'manual' } | %{ $_.Text }) -join ',')
+            }
+            $val = $(if($names.Count){ $names -join ',' }else{ 'none' })
+            $was = @($t.names)
+            $wasV = $(if($was.Count){ $was -join ',' }else{ 'none' })
+            $tn = [int]$k.Substring(2)
+            foreach($nm in $was){ $oldT[$tn][$nm.ToLower()] = $nm }
+            foreach($nm in $names){ $newT[$tn][$nm.ToLower()] = $nm }
+            if($setup -or $val -cne $wasV){
+                $set[$k] = $val
+                $plus = @($names | ?{ $_ -notIn $was }).Count
+                $minus = @($was | ?{ $_ -notIn $names }).Count
+                if(-not $setup -or $names.Count){ [void]$sum.Add("$(confTierLabel_ $k): $($names.Count) name(s)$(if(-not $setup){ " (+$plus, -$minus)" })") }
+            }
+        }
+        $tgpV = confTierText_ $gpoMap
+        if($setup -or $tgpV -cne (confTierText_ $in.gpo)){
+            $set['tgp'] = $tgpV
+            if(-not $setup -or $gpoMap.Count){ [void]$sum.Add("tier GPOs: $(if($gpoMap.Count){ (@(confTierKeys_ | ?{ $gpoMap[$_] } | %{ "$_ = $($gpoMap[$_])" })) -join ', ' }else{ 'none' })") }
+        }
+        $tmuV = confTierText_ $manMap
+        if($setup -or $tmuV -cne (confTierText_ $in.man)){ $set['tmu'] = $tmuV }
+        $uacOn = $cbU.Checked
+        if($setup -or $uacOn -ne [bool]$in.uac){
+            $set['uac'] = $(if($uacOn){ '1' }else{ '0' })
+            [void]$sum.Add("access control $(if($uacOn){ 'ON' }else{ 'off' })")
+        }
+        if($uacOn -and -not $everyone.Count){
+            [void]$bad.Add(@($tAcc,'Access control is on, but every tier is empty: nobody could run MACROSS. Add users, or turn access control off.'))
+        }
+        elseif($uacOn -and -not $everyone.ContainsKey("$env:USERNAME".ToLower())){
+            [void]$warn.Add("You ($env:USERNAME) are not in any tier, so you won't be able to run MACROSS after saving.")
+        }
+        elseif(-not $uacOn -and $everyone.Count -and $setup){
+            [void]$warn.Add('Access control is off: the tier lists are saved, but anyone can run MACROSS.')
         }
 
         ## Approvals
@@ -1303,34 +1116,233 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$s
         foreach($row in $g.Rows){
             if(-not [bool]$row.Cells['ok'].Value){ Continue }
             $n = "$($row.Cells['name'].Value)".Trim()
-            $a = "$($row.Cells['apr'].Value)".Trim()
-            if($n -notMatch '^[\w\.\-]+$'){ [void]$bad.Add("'$n': diamond names can only use letters, numbers, '.', '-' and '_'"); Continue }
-            if($a -notMatch '^[0-9a-fA-F]{64}$'){ [void]$bad.Add("$n`: the approved SHA256 must be 64 hexadecimal characters"); Continue }
-            if($new.Contains($n)){ [void]$bad.Add("$n is listed more than once"); Continue }
-            $new[$n] = $a.ToUpper()
+            $ah = "$($row.Cells['apr'].Value)".Trim()
+            if($n -notMatch '^[\w\.\-]+$'){ [void]$bad.Add(@($tDia,"'$n': diamond names can only use letters, numbers, '.', '-' and '_'")); Continue }
+            if($ah -notMatch '^[0-9a-fA-F]{64}$'){ [void]$bad.Add(@($tDia,"$n`: the approved SHA256 must be 64 hexadecimal characters")); Continue }
+            if($new.Contains($n)){ [void]$bad.Add(@($tDia,"$n is listed more than once")); Continue }
+            $new[$n] = $ah.ToUpper()
         }
-        foreach($c in (aprDiff_ $old $new)){ [void]$sum.Add("$c (diamond)") }
+        if($setup){ [void]$sum.Add("$($new.Count) diamond script(s) approved") }
+        else{ foreach($c in (aprDiff_ $old $new)){ [void]$sum.Add("$c (diamond)") } }
 
         if($bad.Count){
-            [void][System.Windows.Forms.MessageBox]::Show(($bad -join "`n"),$title,'OK','Warning')
+            $tabs.SelectedTab = $bad[0][0]
+            [void][System.Windows.Forms.MessageBox]::Show((@($bad | %{ "[$($_[0].Text)] $($_[1])" }) -join "`n"),$title,'OK','Warning')
             Return
         }
         if(-not $sum.Count){
             [void][System.Windows.Forms.MessageBox]::Show('There are no changes to save.',$title,'OK','Information')
             Return
         }
-        $msg = "Save these changes to the MACROSS config?`n`n$($sum -join "`n")"
-        if($set.Count){ $msg += "`n`nMACROSS will close after saving, to load the new settings." }
-        $q = [System.Windows.Forms.MessageBox]::Show($msg,$title,'YesNo','Question')
-        if("$q" -ne 'Yes'){ Return }
-        $st.result = @{ set = $set; apr = $new; summary = @($sum) }
+
+        ## The current team passphrase is checked before anything is confirmed
+        $priv = $null
+        if($tm -eq 'change'){
+            $f.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+            $ob = kngUtf8_ "$($sec.tpc.Text)"
+            try{ $priv = kngTeamOpen_ $ob $in.tsk }finally{ kngWipe_ $ob; $f.Cursor = [System.Windows.Forms.Cursors]::Default }
+            if(-not $priv){
+                $tabs.SelectedTab = $tSec
+                [void][System.Windows.Forms.MessageBox]::Show('That is not the current team passphrase. Forgot it? Choose "Create a NEW team key".',$title,'OK','Warning')
+                Return
+            }
+        }
+        $restart = [bool]($set.Count -or $del.Count -or $pw -or $tm -ne 'keep')
+        ## Anyone who loses access to an existing shared key (in its tiers before, not after) means
+        ## every key is rotated; moving someone between tiers a key still covers doesn't count
+        $lost = [ordered]@{}
+        if(-not $setup){
+            foreach($kt in @($in.keyTiers)){
+                $before = @{}; $after = @{}
+                foreach($tn in @($kt)){
+                    foreach($x in $oldT[[int]$tn].Keys){ $before[$x] = $oldT[[int]$tn][$x] }
+                    foreach($x in $newT[[int]$tn].Keys){ $after[$x] = $true }
+                }
+                foreach($x in $before.Keys){ if(-not $after.ContainsKey($x)){ $lost[$x] = $before[$x] } }
+            }
+        }
+        $rotate = @($lost.Values | Sort)
+        $msg = $(if($setup){ 'Create the MACROSS config with these settings?' }else{ 'Save these changes to the MACROSS config?' }) + "`n`n$($sum -join "`n")"
+        if($warn.Count){ $msg += "`n`nWARNING:`n$($warn -join "`n")" }
+        if($rotate.Count){
+            $msg += ("`n`nKAWAMORI KEYS WILL BE ROTATED. No longer in the tiers of an existing key: $($rotate -join ', ').`n" +
+                "$($in.keys) shared key file(s) exist. Right after saving, each one gets a new data key and its access is re-granted " +
+                "from the new tier lists; every enrollment is cut off (local/non-AD accounts must enroll again). You need to be able to " +
+                'open each key (domain access, an enrollment, or the team passphrase). If any key fails, the rotation stays pending ' +
+                'and runs again the next time the config form is opened.')
+            if($tm -eq 'new'){ $msg += "`nThe team key is also being replaced, so the keys can't be opened with a team passphrase during this rotation." }
+        }
+        if(-not $setup -and $restart){ $msg += "`n`nMACROSS will close after saving, to load the new settings." }
+        $q = [System.Windows.Forms.MessageBox]::Show($msg,$title,'YesNo',$(if($warn.Count){ 'Warning' }else{ 'Question' }))
+        if("$q" -ne 'Yes'){ if($priv){ kngWipe_ $priv }; Return }
+
+        $team = 'none'
+        $f.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        try{
+            if($tm -ne 'keep'){
+                $nb = kngUtf8_ "$($sec.tp1.Text)"
+                try{
+                    if($tm -eq 'change'){ $raw['tsk'] = kngTeamSeal_ $priv $nb; $team = 'changed' }
+                    else{ $tk = kngTeamCreate_ $nb; $raw['tpk'] = $tk.tpk; $raw['tsk'] = $tk.tsk; $team = 'new' }
+                }
+                finally{ kngWipe_ $nb }
+            }
+        }
+        catch{
+            [void][System.Windows.Forms.MessageBox]::Show("The team key could not be updated: $($_.Exception.Message)",$title,'OK','Error')
+            Return
+        }
+        finally{ if($priv){ kngWipe_ $priv }; $f.Cursor = [System.Windows.Forms.Cursors]::Default }
+
+        $st.result = @{ set = $set; raw = $raw; del = @($del); apr = $new; pw = $pw; team = $team; restart = $restart; summary = @($sum); rotate = $rotate }
         $f.Close()
     })
 
+    ##############  Text size  ##############
+    ## Each control's 100% font and bounds (and list/grid column widths) are kept in $zb the first
+    ## time $zoomApply sees it; every size is then set from those, so nothing drifts. Controls added
+    ## later (Add setting) are picked up by the next $zoomApply. Sizes that don't fit the screen are skipped.
+    [void](& $mkLabel $f 'Text size:' 10 670 75 20 'YELLOW')
+    $bZm = & $mkButton $f '-' 90 664 40
+    $bZp = & $mkButton $f '+' 135 664 40
+    $zLbl = & $mkLabel $f '' 182 670 60 20 'SILVER'
+    $zb = @{}
+    $zm = @{ k = 1.0; w = $f.ClientSize.Width; h = $f.ClientSize.Height; steps = @(0.8,0.9,1.0,1.1,1.25,1.4,1.5,1.75,2.0) }
+    $wa = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position).WorkingArea
+    $zm.max = [math]::Min(($wa.Width - ($f.Width - $zm.w)) / $zm.w, ($wa.Height - ($f.Height - $zm.h)) / $zm.h)
+    $zm.ok = @($zm.steps | ?{ $_ -le $zm.max + 0.001 })
+    if(-not $zm.ok.Count){ $zm.ok = @($zm.steps[0]) }
+    ## Painting cost (it matters on VDIs): the background picture is stretched once per size into a
+    ## cached bitmap ($bgFit) instead of on every paint (every shaded label repaints the background
+    ## behind it), the tabs are hidden while sizes change (one redraw instead of one per control),
+    ## the form and pages are double-buffered, and fonts are reused ($fontK). Without these a size
+    ## step took several seconds.
+    $fonts = @{}
+    $fontK = {
+        param($bf,[double]$k)
+        $key = "$($bf.FontFamily.Name)|$([math]::Round($bf.Size * $k,2))|$($bf.Style)"
+        if(-not $fonts.ContainsKey($key)){ $fonts[$key] = New-Object System.Drawing.Font($bf.FontFamily,[single]($bf.Size * $k),$bf.Style) }
+        $fonts[$key]
+    }
+    $bgCache = @{}
+    $bgFit = {
+        param($ctl)
+        if(-not $img.background){ Return }
+        $sz = $ctl.ClientSize
+        if($sz.Width -lt 1 -or $sz.Height -lt 1){ Return }
+        $key = "$($sz.Width)x$($sz.Height)"
+        if(-not $bgCache.ContainsKey($key)){
+            $bm = New-Object System.Drawing.Bitmap($sz.Width,$sz.Height)
+            $gr = [System.Drawing.Graphics]::FromImage($bm)
+            try{ $gr.InterpolationMode = 'HighQualityBicubic'; $gr.DrawImage($img.background,0,0,$sz.Width,$sz.Height) }
+            finally{ $gr.Dispose() }
+            $bgCache[$key] = $bm
+        }
+        if(-not [object]::ReferenceEquals($ctl.BackgroundImage,$bgCache[$key])){
+            $ctl.BackgroundImageLayout = 'None'
+            $ctl.BackgroundImage = $bgCache[$key]
+        }
+    }
+    $pages = @(@($tabs.TabPages) + @($tt.TabPages))
+    $dbp = [System.Windows.Forms.Control].GetProperty('DoubleBuffered',[System.Reflection.BindingFlags]'NonPublic,Instance')
+    foreach($c in (@($f,$pnl) + $pages)){ try{ $dbp.SetValue($c,$true,$null) }catch{} }
+    $bgAll = { foreach($c in (@($f) + $pages)){ & $bgFit $c } }
+
+    $zoomApply = {
+        $k = $zm.k
+        $resize = ($k -ne $zm.shown)
+        $foc = $f.ActiveControl
+        $pnl.AutoScrollPosition = New-Object System.Drawing.Point(0,0)      ## (positions are from the top)
+        if($resize){ $tabs.Visible = $false }
+        $f.SuspendLayout()
+        try{
+            ## parents before children (a child's inherited font is its parent's); the insides of
+            ## lists/grids and the tab pages are sized by their parents
+            $todo = New-Object System.Collections.Stack
+            $todo.Push($f)
+            while($todo.Count){
+                $c = $todo.Pop()
+                if(-not $zb.ContainsKey($c)){
+                    $bf = $c.Font
+                    if($c.Parent -and $zb.ContainsKey($c.Parent) -and $c.Font.Equals($c.Parent.Font)){ $bf = $zb[$c.Parent][0] }
+                    $zb[$c] = @($bf,$c.Bounds)
+                }
+                $zc = $zb[$c]
+                $c.Font = & $fontK $zc[0] $k
+                if($c -isNot [System.Windows.Forms.Form] -and $c -isNot [System.Windows.Forms.TabPage]){
+                    $r = $zc[1]
+                    $c.Bounds = New-Object System.Drawing.Rectangle([int]($r.X * $k),[int]($r.Y * $k),[int]($r.Width * $k),[int]($r.Height * $k))
+                }
+                if($c -is [System.Windows.Forms.ListView] -or $c -is [System.Windows.Forms.DataGridView]){
+                    foreach($col in $c.Columns){
+                        if(-not $zb.ContainsKey($col)){
+                            $zb[$col] = @($col.Width,$(if($col -is [System.Windows.Forms.DataGridViewColumn]){ $col.DefaultCellStyle.Font }else{ $null }))
+                        }
+                        $col.Width = [int]($zb[$col][0] * $k)
+                        if($zb[$col][1]){ $col.DefaultCellStyle.Font = & $fontK $zb[$col][1] $k }
+                    }
+                    Continue
+                }
+                foreach($x in $c.Controls){ $todo.Push($x) }
+            }
+            ## a whole SHA256 in the hash columns (text width doesn't scale exactly with the size)
+            $hw = [System.Windows.Forms.TextRenderer]::MeasureText(('0' * 64),$g.Columns['cur'].DefaultCellStyle.Font).Width + 12
+            foreach($hc in @('apr','cur')){ if($g.Columns[$hc].Width -lt $hw){ $g.Columns[$hc].Width = $hw } }
+            ## ...taking the room from the Diamond column (down to 90 x size), so there's no side scrolling
+            $over = 0; foreach($gc in $g.Columns){ $over += $gc.Width }
+            $over -= $g.ClientSize.Width - [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth - 2
+            if($over -gt 0){ $g.Columns['name'].Width = [math]::Max([int](90 * $k),$g.Columns['name'].Width - $over) }
+            $f.ClientSize = New-Object System.Drawing.Size([int]($zm.w * $k),[int]($zm.h * $k))
+        }
+        finally{
+            $f.ResumeLayout()
+            if($resize){
+                $tabs.Visible = $true
+                & $bgAll
+                if($foc -and $foc.CanFocus){ [void]$foc.Focus() }
+            }
+            $zm.shown = $k
+        }
+        $zLbl.Text = "$([int][math]::Round($k * 100))%"
+        $bZm.Enabled = [bool](@($zm.ok | ?{ $_ -lt $k - 0.001 }).Count)
+        $bZp.Enabled = [bool](@($zm.ok | ?{ $_ -gt $k + 0.001 }).Count)
+    }
+    ## Next size up (+1) or down (-1), or 100% (0); re-centered on the screen and remembered
+    $zoomStep = {
+        param([int]$dir)
+        if($dir -gt 0){ $n = @($zm.ok | ?{ $_ -gt $zm.k + 0.001 })[0] }
+        elseif($dir -lt 0){ $n = @($zm.ok | ?{ $_ -lt $zm.k - 0.001 })[-1] }
+        else{ $n = @($zm.ok | ?{ $_ -le 1.0 })[-1]; if(-not $n){ $n = $zm.ok[0] } }
+        if(-not $n -or $n -eq $zm.k){ Return }
+        $zm.k = $n
+        & $zoomApply
+        $f.Location = New-Object System.Drawing.Point([int]($wa.X + [math]::Max(0,($wa.Width - $f.Width) / 2)),[int]($wa.Y + [math]::Max(0,($wa.Height - $f.Height) / 2)))
+        confZoomSave_ $n
+    }
+    $bZm.Add_Click({ & $zoomStep -1 })
+    $bZp.Add_Click({ & $zoomStep 1 })
+    $f.KeyPreview = $true
+    $f.Add_KeyDown({
+        param($s,$e)
+        if(-not $e.Control){ Return }
+        $kc = "$($e.KeyCode)"
+        if($kc -in 'Oemplus','Add'){ & $zoomStep 1; $e.SuppressKeyPress = $true }
+        elseif($kc -in 'OemMinus','Subtract'){ & $zoomStep -1; $e.SuppressKeyPress = $true }
+        elseif($kc -in 'D0','NumPad0'){ & $zoomStep 0; $e.SuppressKeyPress = $true }
+    })
+    ## Start at the remembered size (or the largest that fits this screen)
+    $want = confZoomGet_
+    $zm.k = @($zm.ok | ?{ $_ -le $want + 0.001 })[-1]
+    if(-not $zm.k){ $zm.k = $zm.ok[0] }
+    & $zoomApply
+    $f.Add_Shown($bgAll)                ## (the pages have their final sizes once the window is up)
+
     [void]$f.ShowDialog()
     $f.Dispose()
+    foreach($i in @(@($img.Values) + @($bgCache.Values) + @($fonts.Values))){ if($i){ $i.Dispose() } }
     Return $st.result
 }
+
 
 ################################################################################################
 ##                                CONFIG PROTECTION v2
@@ -1357,86 +1369,6 @@ function confFormUi_($cur,[bool]$dbg,$rows,$old,[string]$tab='settings',[bool]$s
 
 function confHeader_(){ '### MACROSS CONFIG v2 ###' }
 
-## Ask the admin for a new team passphrase and create the team key pair (see kawamoriNG.ps1).
-## Returns @{tpk;tsk} config values, or $null if skipped. $adminpw is only used to warn when
-## the same password is reused. I mean, if you really wanna use the same pw twice, go ahead and
-## disable that check below.
-function confTeamNew_([string]$adminpw,[switch]$replacing){
-    w "`n TEAM PASSPHRASE" c
-    w ' Protected keys (kawamori) are created with a team key, so analysts never choose a' g
-    w ' passphrase themselves. The team passphrase you set here is only needed to give' g
-    w ' access to local/non-AD accounts (enroll) and to recover keys. Keep it somewhere safe,' g
-    w ' and use something different from the admin password.' g
-    if($replacing){ w ' A NEW team key will be created: run "kawamori all -rewrap" afterwards to move every key to it.' y }
-    while($true){
-        $a = kngReadPass_ 'New team passphrase (12+ characters; ENTER to skip for now)'
-        if($a.Length -eq 0){
-            w " Skipped. Keys can't be created until a team passphrase is set (config > 4)." y
-            Return $null
-        }
-        if($a.Length -lt 12){ w ' The team passphrase must be at least 12 characters.' y; kngWipe_ $a; Continue }
-        if($adminpw -and [Text.Encoding]::UTF8.GetString($a) -ceq $adminpw){
-            w ' Please use a different passphrase from the admin password.' y; kngWipe_ $a; Continue
-        }
-        $b = kngReadPass_ 'Enter the team passphrase again'
-        if(-not (kngSame_ $a $b)){ w ' The passphrases do not match.' y; kngWipe_ $a; kngWipe_ $b; Continue }
-        kngWipe_ $b
-        w ' Creating the team key...' g
-        try{ Return (kngTeamCreate_ $a) }finally{ kngWipe_ $a }
-    }
-}
-
-## Config menu option 4: change the team passphrase (same team key, nothing else to update),
-## or create a new team key (forgotten passphrase, or someone who knew it has left).
-function confTeamMenu_([string]$adminpw){
-    gerwalk QEBA; $sep = $dyrl_PT
-    $conf = @{}; foreach($k in $dyrl_CONF.Keys){ $conf[$k] = $dyrl_CONF[$k] }
-    if(-not $conf['tpk'] -or -not $conf['tsk']){
-        w "`n No team passphrase has been set up yet." y
-        $team = confTeamNew_ $adminpw
-        if(-not $team){ Return }
-        $conf['tpk'] = $team.tpk; $conf['tsk'] = $team.tsk
-    }
-    else{
-        w "`n 1. Change the team passphrase (keys keep working; nothing else to update)" g
-        w ' 2. Create a NEW team key (forgotten passphrase, or someone who knew it has left)' g
-        w ' or "q" to go back.' g
-        $c = $null
-        while($c -notIn @('1','2','q')){ $c = Read-Host "`n   Selection" }
-        if($c -eq 'q'){ Return }
-        if($c -eq '1'){
-            $priv = $null
-            for($i = 1; $i -le 3 -and -not $priv; $i++){
-                $old = kngReadPass_ "Current team passphrase (attempt $i of 3)"
-                try{ $priv = kngTeamOpen_ $old $conf['tsk'] }finally{ kngWipe_ $old }
-                if(-not $priv){ w ' That is not the team passphrase.' y }
-            }
-            if(-not $priv){ w ' Forgot it? Choose option 2 to create a new team key.' y; Return }
-            try{
-                while($true){
-                    $a = kngReadPass_ 'New team passphrase (12+ characters)'
-                    if($a.Length -lt 12){ w ' The team passphrase must be at least 12 characters.' y; kngWipe_ $a; Continue }
-                    $b = kngReadPass_ 'Enter it again'
-                    if(kngSame_ $a $b){ kngWipe_ $b; Break }
-                    w ' The passphrases do not match.' y; kngWipe_ $a; kngWipe_ $b
-                }
-                $conf['tsk'] = kngTeamSeal_ $priv $a
-                kngWipe_ $a
-            }
-            finally{ kngWipe_ $priv }
-            try{ errLog INFO 'MACROSS.config' "Team passphrase changed by $env:USERDOMAIN\$env:USERNAME" }catch{ }
-        }
-        else{
-            $team = confTeamNew_ $adminpw -replacing
-            if(-not $team){ Return }
-            $conf['tpk'] = $team.tpk; $conf['tsk'] = $team.tsk
-            try{ errLog WARN 'MACROSS.config' "New team key created by $env:USERDOMAIN\$env:USERNAME; keys need kawamori all -rewrap" }catch{ }
-            w "`n After MACROSS restarts, run:  kawamori all -rewrap" y
-            w ' (from an account that can open the keys: a tier member, or an enrolled account).' y
-        }
-    }
-    upWrite -n $adminpw -c (($conf.Keys | %{ "$_$($conf[$_])" }) -join $sep) -f
-}
 ## "Last saved" stamp, covered by the admin signature. Plain digits (UTC yyyyMMddHHmmssfffffff)
 ## on purpose: PowerShell 7's ConvertFrom-Json turns ISO date strings into DateTime objects,
 ## which would change the signed text when the file is read back.
@@ -1733,7 +1665,7 @@ function confOverrides_([hashtable]$h){
     try{
         $o = Get-Content -Raw $p.overrides | ConvertFrom-Json
         foreach($pr in $o.PSObject.Properties){
-            if($pr.Name -in @('di1','di2','uac','bl0','dbg','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tpk','tsk','apr','str')){ Continue }
+            if($pr.Name -in @('di1','di2','uac','bl0','dbg','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tmu','tpk','tsk','apr','str','krp')){ Continue }
             $h[$pr.Name] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($pr.Value)"))
         }
     }
@@ -1833,24 +1765,6 @@ function confLoad_([string]$password,[switch]$raw){
     $Global:dyrl_CONFSRC = "$src ($file)"
     if(-not $raw){ confOverrides_ $h }
     Return $h
-}
-
-## Save the settings: -n admin password, -c settings joined with @@@ (as built by
-## runStart/runModify). MACROSS exits afterwards so the new settings load cleanly.
-function upWrite($n,$conf,[switch]$fin,$oldpass=$null,[switch]$pins){
-    gerwalk QEBA; $sep = $dyrl_PT
-    $h = @{}
-    foreach($c in ("$conf" -split [regex]::Escape($sep))){ if($c.Length -ge 3){ $h[$c.Substring(0,3)] = $c.Substring(3) } }
-    try{ confSave_ $h "$n" "$oldpass" }
-    catch{
-        w "`n The configuration was NOT saved: $($_.Exception.Message)" r
-        w ' Hit ENTER to continue.' g; Read-Host | Out-Null
-        Return
-    }
-    w "`n`n Setup is complete. Run the MACROSS.ps1 script to start MACROSS.`n" g
-    if($pins){ pyPinNote_; w '' }       ## (initial setup) the python checker hashes for validation.ps1
-    Remove-Variable dyrl_* -Force -Scope Global
-    Exit
 }
 
 ## Show where the config comes from and how it's protected (no settings are shown)
@@ -2026,7 +1940,7 @@ function confDiag(){   #mp
         step_ 'settings loaded in this session' {
             if(-not $dyrl_CONF){ throw 'no config is loaded right now' }
             $k = @($dyrl_CONF.Keys | Sort-Object)
-            "$($k.Count) settings; team key: $(if($dyrl_CONF.ContainsKey('tpk') -and $dyrl_CONF.ContainsKey('tsk')){'present'}else{'MISSING (set it with config > 4)'})"
+            "$($k.Count) settings; team key: $(if($dyrl_CONF.ContainsKey('tpk') -and $dyrl_CONF.ContainsKey('tsk')){'present'}else{'MISSING (set it in config > Security tab)'})"
         }
         step_ 'config folder writable by this account' {
             $dir = Split-Path $f
