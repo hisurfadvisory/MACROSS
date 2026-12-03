@@ -6,7 +6,7 @@
 ## setup prints the current values (pyPinNote_).
 function pyPins_(){ @{
     'pyscan.py'  = 'CD75546015AAE187CC81D5A5624FC16304F5C6BADE57D186FACC0CD2D6431FF7'
-    'macross.py' = '381091249198B1581F01522B5F13FB9DB68DBD6075F9AC6A92471FE852BBF68C'
+    'macross.py' = 'DCE056A816AC920E7809E50A5C85284662A777DC5C75FFBE3A46E07FC7ACE288'
 } }
 ## The pinned files' current hashes, and the names of any that don't match their pin
 function pyPinNow_(){
@@ -20,7 +20,7 @@ function pyPinBad_(){
     $p = pyPins_; $n = pyPinNow_
     @($p.Keys | Sort | ?{ $n[$_] -ne $p[$_] })
 }
-## Shown when the initial setup finishes (upWrite -pins): what goes on which line above
+## Shown when the initial setup finishes (confForm_ -setup): what goes on which line above
 function pyPinNote_(){
     $p = pyPins_; $n = pyPinNow_
     $lines = @{}
@@ -1240,7 +1240,7 @@ function flightDeck($dmd){
 ## Approved diamond scripts. Python diamonds can't be Authenticode-signed, so MACROSS keeps an
 ## admin-approved list of diamond scripts and their SHA256 hashes in the config key 'apr'
 ## ("NAME:SHA256,NAME:SHA256,..." or "none"), which the config's encryption and admin signature
-## protect. Admins manage it with the approval form (config menu option 5, or diamondAudit -approve).
+## protect. Admins manage it with the approval form ("config" in the main menu, or diamondAudit -approve).
 ## At launch (flightDeck, valkyrie, and python's valkyrie) the diamond is hashed again. Unapproved
 ## python is refused if pyscan (corefuncs\pycross\pyscan.py) finds it can reach protected
 ## functions (kawamori keys, running commands, native or dynamic code); any other unapproved
@@ -1467,7 +1467,7 @@ function diamondAudit(){   #mp
 
     -approve  asks for the admin password, then opens the approval form, where you can
               approve NEW diamonds, update the hash of CHANGED ones, enter a hash by hand,
-              or remove entries (same as option 5 in the config menu).
+              or remove entries (same as the config form's Diamond scripts tab).
               Review the code before approving it! Every change is logged.
 
     Only the diamond file itself is hashed, not modules it imports.
@@ -1497,7 +1497,7 @@ function diamondAudit(){   #mp
         $d.Why | Select -First 5 | %{ w "   $_" a }
     }
     if(@($all | ?{ $_.Status -ne 'approved' }).Count){
-        w "`n Use 'diamondAudit -approve' (or option 5 in the config menu) to update the approved list." g
+        w "`n Use 'diamondAudit -approve' (or "config" in the main menu) to update the approved list." g
     }
 }
 
