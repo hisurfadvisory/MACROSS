@@ -948,7 +948,7 @@ function srfRun_($form,[string]$caller){
         $x = $err.e; while($x.InnerException){ $x = $x.InnerException }
         $msg = "$($x.GetType().FullName): $($x.Message)"
         try{ errLog ERROR "MACROSS.$caller" "$msg`t$($x.StackTrace -replace '\s*\r?\n\s*',' | ')" }catch{}
-        w "The results window failed: $msg" r
+        Write-Host -f RED "The results window failed: $msg"
     }
     Return $err.e
 }
@@ -1041,16 +1041,19 @@ function srfZoomKey_($rtb,$st,$e){
     else{ Return }
     $e.Handled = $true; $e.SuppressKeyPress = $true
 }
-## Add the "-" and "+" buttons to a button bar (FlowDirection RightToLeft, so add "+" first)
+## Add the "-" and "+" buttons to a button bar (FlowDirection RightToLeft, so add "+" first).
+## The click handler finds its box/style/step on the button's Tag. Don't use GetNewClosure() here:
+## a closure only sees GLOBAL functions, and MACROSS dot-sources the corefuncs into its script
+## scope, so srfZoom_ would be "not recognized" (it only worked in the spawned child process).
 function srfZoomButtons_($bar,$rtb,$st){
     $tip = New-Object Windows.Forms.ToolTip
     foreach($b in @(@('+',0.1,'Larger text (Ctrl +; Ctrl 0 resets)'),@('-',-0.1,'Smaller text (Ctrl -; Ctrl 0 resets)'))){
         $btn = New-Object Windows.Forms.Button
-        $btn.Text = $b[0]; $btn.Tag = $b[1]; $btn.AutoSize = $true; $btn.Height = 28
+        $btn.Text = $b[0]; $btn.Tag = @{ rtb = $rtb; st = $st; step = [double]$b[1] }; $btn.AutoSize = $true; $btn.Height = 28
         $btn.MinimumSize = New-Object Drawing.Size(36,28)
         $btn.Font = New-Object Drawing.Font('Segoe UI',10,[Drawing.FontStyle]::Bold)
         $btn.ForeColor = [Drawing.Color]::Yellow; $btn.BackColor = [Drawing.Color]::MidnightBlue; $btn.FlatStyle = 'Flat'
-        $btn.Add_Click({ param($s,$a) srfZoom_ $rtb $st ([double]$s.Tag) }.GetNewClosure())
+        $btn.Add_Click({ param($s,$a) $z = $s.Tag; srfZoom_ $z.rtb $z.st $z.step })
         $tip.SetToolTip($btn,$b[2])
         $bar.Controls.Add($btn)
     }
@@ -1107,7 +1110,7 @@ function srfChatText_([string]$raw){
 function srfChats_([string]$root,[string]$title){
     $all = @(srfChatList_ $root)      ## @(): PS 5.1 gives a lone pscustomobject no .Count
     if(-not $all.Count){
-        w "No saved chats (.chat files) were found in $root" y
+        Write-Host -f YELLOW "No saved chats (.chat files) were found in $root"
         Return
     }
     $st = srfStyle_
@@ -1230,8 +1233,8 @@ function srfChats_([string]$root,[string]$title){
 ################################
 function srfConsole_([string]$text,[bool]$chats,[string]$root){
     if($chats){
-        w "Saved chats in ${root}:" y
-        srfChatList_ $root | %{ w "  $($_.Modified.ToString('yyyy-MM-dd HH:mm'))  $($_.Name)" }
+        Write-Host -f YELLOW "Saved chats in ${root}:"
+        srfChatList_ $root | %{ Write-Host "  $($_.Modified.ToString('yyyy-MM-dd HH:mm'))  $($_.Name)" }
     }
     elseif($text){ Write-Host ($text -replace "$([char]27)\[[0-9;?]*[ -/]*[@-~]",'') }
 }
@@ -1288,7 +1291,7 @@ function srfLaunch_([string]$text,$images,[string]$header,[string]$format,[bool]
     catch{ $why = "could not start the window process: $($_.Exception.Message)" }
     finally{ Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
     try{ errLog WARN 'MACROSS.screenResultsForm' $why }catch{}
-    w "The results window failed ($why); showing the results here instead." y
+    Write-Host -f YELLOW "The results window failed ($why); showing the results here instead."
     Return $false
 }
 ## Child side: show a manifest written by srfLaunch_ or macross.py, then exit (0 = OK)
@@ -1418,7 +1421,9 @@ function screenResultsForm(){   #mp
         Add-Type -AssemblyName System.Drawing -ErrorAction Stop
     }
     catch{
-        w "A window could not be opened; showing the results here instead." y
+        ## In the window child its console is hidden: fail so srfLaunch_ logs why and falls back
+        if($noSpawn){ throw "WinForms could not be loaded: $($_.Exception.Message)" }
+        Write-Host -f YELLOW "A window could not be opened; showing the results here instead."
         srfConsole_ $text $chats $root
         Return
     }
@@ -1426,7 +1431,7 @@ function screenResultsForm(){   #mp
 
     if(-not $noSpawn){
         if($chats -and -not @(srfChatList_ $root).Count){
-            w "No saved chats (.chat files) were found in $root" y
+            Write-Host -f YELLOW "No saved chats (.chat files) were found in $root"
             Return
         }
         if(-not (srfLaunch_ $text $images $header $format $chats $root)){ srfConsole_ $text $chats $root }
