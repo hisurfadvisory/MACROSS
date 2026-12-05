@@ -309,7 +309,7 @@ function pyGate_([string]$what){
 }
 
 function consoleDebug($x=$null,$ch=$null){
-    $msgloop = 'Type another command for testing, "d" to reload the menu, or hit ENTER to exit debugging: '
+    $ = 'Type another command for testing, "d" to reload the menu, or hit ENTER to exit debugging: '
     w "`n                         MACROSS DEBUG MODE`n" y
     macrossHelp show
     ''
@@ -367,7 +367,7 @@ function consoleDebug($x=$null,$ch=$null){
                 if(-not $dyrl_CONF){ startUp }
                 . $cmd; varCleanup
             }
-            w "`n    $msgloop" g -i
+            w "`n    $msgloop" g
             $z = Read-Host
         }
         Return
