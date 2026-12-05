@@ -60,13 +60,14 @@
 #>
 ### START COPY
 param(
-    $deculture,
+    $spiritia,
     $pythonsrc=$null
 )
 if( $pythonsrc ){
     $Global:CALLER = $pythonsrc
-    foreach( $core in (Get-ChildItem "$(($env:TEMPENV -Split ';')[0])\corefuncs\*.ps1" |
-    Where-Object{$_.Name -ne 'configurations.ps1'})){ . $core.fullname }
+    $cores = "$(($env:TEMPENV -Split ';')[0])\corefuncs"
+    . "$cores\site.ps1"
+    foreach($core in $dyrl_SITE.Order){ . "$cores\$($core[0])" }
     spaceFold
 }
 ## END COPY
