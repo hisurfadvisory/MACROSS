@@ -128,6 +128,10 @@ if($HELP){
 
 if($CALLER){
 
+    "`n`n"
+    w "$(battroid mylene)" -n
+    "`n`n"
+
     ## Using the $CALLER value, you can check the calling diamond's macross class attributes in the
     ## "local attributes" global object, $dyrl_LATTS. Use the macross class to ensure your diamond
     ## processes data as needed.
