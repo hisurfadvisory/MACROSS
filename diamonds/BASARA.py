@@ -163,7 +163,7 @@ else:
         ## whether it can reply directly, or if it has to use MACROSS's pyNET function to respond to python scripts.
 
         ## Call the valkyrie function without args to retrieve the powershell response, which is
-        ## a dictionary containing "caller", "target", "deculture" and "result" indexes.
+        ## a dictionary containing "caller", "target", "spiritia" and "result" indexes.
         response = ms.valkyrie()
 
         ## You can double check to make sure your request was responded to correctly by making sure your diamond's
