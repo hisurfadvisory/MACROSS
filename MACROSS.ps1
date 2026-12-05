@@ -25,19 +25,28 @@
     comments explaining how MACROSS's functions can you automate your automations.
 
     NOTE: I strongly recommend AGAINST using MACROSS to access APIs (or at least,
-    avoid using the kawamori function to access them) unless your environment *stricly*
+    avoid using the kawamori function to access them) unless your environment *strictly*
     enforces code-signing. It uses lots of methods to restrict access, but if anybody 
     can edit the code, they can find a way around it.
 
 
     HOW IT WORKS:
     =====================================================================
-    Scripts (diamonds in MACROSS) should be coded to:
+    Scripts (called diamonds in MACROSS) should be coded to:
         1. assign your investigation/processing values to a global variable, $PROTOCULTURE, AND 
         2. automatically act on that variable if it already contains a value when the diamond executes.
 
-    At first run, you are prompted to create a password, and enter values that will be used
-    in MACROSS' default configuration, notably:
+    Before performing any setup, review the "site.ps1" file in the corefuncs folder. By default, your
+    configuration file will be written to and read from the corefuncs folder; you'll need to update
+    this to an access-controlled network share if you intend to use MACROSS with a group or team.
+    Then, you'll be able to add the active-directory groups that your team(s) are members of so that
+    they can be added to MACROSS' access control configuration.
+
+    At first run, you are prompted to create a password, which is only used for modifying configs and
+    optionally restricting some debugging functions; and you'll need to create a shareable passphrase,
+    which is what your teammates will use when their encrypted files need to be rotated or repaired.
+    
+    You'll be asked to enter values that will be used in MACROSS' default configuration, notably:
         -the path to an alternate python executable, if applicable; MACROSS can use both the typical
             install with powershell's "py" alias, along with one other version (for example, if you
             run a portable python environment)
@@ -61,7 +70,7 @@
     MACROSS looks for the static path to Python3 to determine whether or not to bother with python
     diamonds. You can modify this check for your system in the validation.ps1 file, function "setPY()".
     Alternatively, at setup you can specify a custom path to a specific python version, for example
-    if you're using portable packages.
+    if you're using portable packages. MACROSS can use up to two different python versions.
 
     ############# ADDING NEW SCRIPTS (or modifying existing scripts to work with MACROSS) ############
 
@@ -272,19 +281,12 @@ Write-Host -f GREEN "`n       Loading core functions:`n"
 ##################################
 ## Import core functions; quit if requirements not met
 ##################################
-$ncores = [ordered]@{
-    'classes.ps1'='custom classes loaded...';
-    'display.ps1'='display functions loaded...';
-    'utility.ps1'='utilities loaded...';
-    'validation.ps1'='validation functions loaded...';
-    'kawamoriNG.ps1'='key protection loaded...';
-    'configurations.ps1'='configurations set...'
-}
-Foreach( $cf in $ncores.keys ){
+$cores = $hk_SITE.Order
+Foreach( $cf in $cores.keys ){
     if( Test-Path "$PSScriptRoot\corefuncs\$cf" ){
         try{
             . "$PSScriptRoot\corefuncs\$cf"
-            Write-Host -f GREEN "       $($ncores[$cf])"
+            Write-Host -f GREEN "       $($cores[$cf])"
         }
         catch{
             Write-Host -f CYAN "
@@ -305,7 +307,7 @@ Foreach( $cf in $ncores.keys ){
 
     }
 }
-Remove-Variable -Force cf,ncores
+Remove-Variable -Force cf,cores
 
 
 Write-Host -f GREEN '
