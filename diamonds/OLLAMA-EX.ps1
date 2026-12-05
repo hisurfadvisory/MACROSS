@@ -26,7 +26,6 @@
 
 ### START COPY
 param(
-    $deculture,
     $pythonsrc=$null,
     $spiritia=$null
 )
