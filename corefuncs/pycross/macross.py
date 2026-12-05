@@ -5,11 +5,15 @@
     need to include this check at the start of your **powershell** code in the modules
     folder:
 
-    param( $pythonsrc = $null )
+    param(
+        $spiritia,
+        $pythonsrc
+    )
     if( $pythonsrc ){
         $Global:CALLER = $pythonsrc
-        foreach( $core in (gci "$(($env:SN -Split ';')[0])\\corefuncs\\*.ps1" |
-        ?{$_.Name -ne 'configurations.ps1'})){ . $core.fullname }
+        $cores = "$(($env:TEMPENV -Split ';')[0])\corefuncs"
+        . "$cores\site.ps1"
+        foreach($core in $dyrl_SITE.Order){ . "$cores\$($core[0])" }
         spaceFold
     }
 
@@ -32,9 +36,8 @@
     All t800 files are automatically deleted when MACROSS exits cleanly, or when MACROSS
     starts after a crash where it did not get to delete them when expected.
 
-    ** The tkinter library was removed from this library as it no longer functions with
-    the portable python environment. This has made the getFile() function a little buggy.
-    The tkinter-reliant code is left in place in case I figure out how to make it work again.
+    ** The tkinter library does not work with portable python environments. This makes the getFile() 
+    function a little buggy if you use one.
 
     This library imports a lot of common functions, so I just make them available here
     to avoid having to code multiple imports into a script. i.e. instead of importing
