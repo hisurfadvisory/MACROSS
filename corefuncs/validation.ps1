@@ -5,8 +5,8 @@
 ## refused until its new hash is entered below and this script is re-signed. The initial config
 ## setup prints the current values (pyPinNote_).
 function pyPins_(){ @{
-    'pyscan.py'  = 'CD75546015AAE187CC81D5A5624FC16304F5C6BADE57D186FACC0CD2D6431FF7'
-    'macross.py' = 'CC1E69F2F7E1354697DFDD8DCAEE78E4770AB78CCD9DB9B3C2DA326A4739A971'
+    'pyscan.py'  = 'E0C83E1A5BB63EC070ED5F47E70707D2E2EB2EE963727F02E19F1BB15DEE139A'
+    'macross.py' = '20C640F8CA13E4E541612882F7F6D74D6941C9BF314AD6456621B378E816ECF9'
 } }
 ## The pinned files' current hashes, and the names of any that don't match their pin
 function pyPinNow_(){
@@ -1362,20 +1362,23 @@ function psProtect_([string]$path){
 
 ## Static check of python diamonds with corefuncs\pycross\pyscan.py. It runs isolated (-I: no
 ## PYTHONPATH, user site-packages or script folder, so nothing dropped in the diamonds folder can
-## stand in for it or its imports). Returns path -> @{protect=0|1; why=@(...)}. Results are kept
-## for the session per file hash + folder contents (a new file in the diamonds folder can change
-## the result); failures aren't kept, and count as protected.
+## stand in for it or its imports). Returns path -> @{protect=0|1; why=@(...); plugins=@(...)}
+## (plugins = the plugin files the script uses, see aplUses_). Results are kept for the session
+## per file hash + folder contents (a new file in the diamonds folder, or a changed plugin, can
+## change the result); failures aren't kept, and count as protected.
 function pyScan_([string[]]$paths){
     $out = @{}
     $paths = @($paths | ?{ $_ })
     if(-not $paths.Count){ Return $out }
     $bad = pyPinBad_
     if($bad.Count){     ## the checker can't be trusted, so nothing passes it
-        foreach($p in $paths){ $out[$p] = @{ protect = 1; why = @("not checked: $($bad -join ', ') changed (does not match the hash pinned in validation.ps1)") } }
+        foreach($p in $paths){ $out[$p] = @{ protect = 1; why = @("not checked: $($bad -join ', ') changed (does not match the hash pinned in validation.ps1)"); plugins = @() } }
         Return $out
     }
     if($Global:dyrl_PYSCAN -isNot [hashtable]){ $Global:dyrl_PYSCAN = @{} }
-    $layout = (@(Get-ChildItem -Name -Force -LiteralPath $dyrl_DMDS,$dyrl_PYLIB -ErrorAction SilentlyContinue) | Sort) -join '|'
+    $layout = (@(Get-ChildItem -Name -Force -LiteralPath $dyrl_DMDS,$dyrl_PYLIB -ErrorAction SilentlyContinue) +
+        @(Get-ChildItem -File -Recurse -Force -LiteralPath $dyrl_PLUGINS -ErrorAction SilentlyContinue |
+            %{ "$($_.FullName)/$($_.Length)/$($_.LastWriteTimeUtc.Ticks)" }) | Sort) -join '|'
     $todo = mkList
     foreach($p in $paths){
         $sha = try{ (Get-FileHash -LiteralPath $p -Algorithm SHA256 -ErrorAction Stop).Hash }catch{ $null }
@@ -1397,10 +1400,10 @@ function pyScan_([string[]]$paths){
     for($i = 0; $i -lt $todo.Count; $i++){
         $t = $todo[$i]
         if($res -and $i -lt $res.Count -and $null -ne $res[$i]){
-            $r = @{ protect = [int]$res[$i].protect; why = @($res[$i].why | ?{ $_ }) }
+            $r = @{ protect = [int]$res[$i].protect; why = @($res[$i].why | ?{ $_ }); plugins = @($res[$i].plugins | ?{ $_ }) }
             if($t[2]){ $dyrl_PYSCAN[$t[1]] = $r }
         }
-        else{ $r = @{ protect = 1; why = @("could not be checked ($err)") } }
+        else{ $r = @{ protect = 1; why = @("could not be checked ($err)"); plugins = @() } }
         $out[$t[0]] = $r
     }
     Return $out
@@ -1434,9 +1437,14 @@ function aprScan_($ok=$null){
     }
 }
 
-## Launch check (flightDeck, valkyrie). Returns $true if the diamond may run. The file is hashed
-## again here, so a change made after the menu loaded is caught.
+## Launch check (flightDeck, valkyrie). Returns $true if the diamond may run: the diamond itself
+## (aprDmd_), then the plugins it uses (aplGate_). Files are hashed again here, so a change made
+## after the menu loaded is caught.
 function aprGate_([string]$dmd){
+    if(-not (aprDmd_ $dmd)){ Return $false }
+    Return (aplGate_ @(aplUses_ $dyrl_LATTS.$dmd.fname) $dmd)
+}
+function aprDmd_([string]$dmd){
     $a = $dyrl_LATTS.$dmd
     if(-not $a){ Return $false }
     if(-not $dyrl_CONF){ startUp }
@@ -1490,6 +1498,193 @@ function aprGate_([string]$dmd){
     Return $true
 }
 
+################################
+## Approved python plugins (corefuncs\plugins). Plugins have no launcher of their own: diamonds
+## import them, or run them by path. So they're checked where they're used, against their own
+## list in the config key 'apl' ("PATH:SHA256,..." with PATH relative to the plugins folder, or
+## "none"; Plugins tab of the config form), with the same rule as python diamonds: an unapproved
+## plugin that pyscan flags is refused in strict mode; anything else unapproved runs and is logged.
+##   - diamond launches (aprGate_): the plugins the diamond uses (aplUses_)
+##   - runPlugin (e.g. decodePdf): the plugin it runs
+##   - python's valkyrie: pyscan --gate checks them (macross._aplGate)
+## The plugins a checked plugin uses are checked too. Only .py plugins are covered; powershell
+## files in the folder run under the execution policy.
+################################
+
+## The decoded 'apl' value of a config hashtable (default: this session's config), or "none"
+function aplText_($h=$dyrl_CONF){
+    if(-not $h -or -not $h['apl']){ Return 'none' }
+    try{ gerwalk $h['apl']; Return "$dyrl_PT" }catch{ Return 'none' }
+}
+## Every .py file under the plugins folder, with its SHA256. Name = path relative to the folder
+function aplFiles_(){
+    if(-not $dyrl_PLUGINS -or -not (Test-Path -LiteralPath $dyrl_PLUGINS -PathType Container)){ Return }
+    $root = (Get-Item -LiteralPath $dyrl_PLUGINS).FullName.TrimEnd('\')
+    foreach($f in @(Get-ChildItem -File -Recurse -LiteralPath $root -Filter '*.py' -ErrorAction SilentlyContinue |
+        ?{ $_.Extension -eq '.py' -and $_.FullName -notMatch '\\__pycache__\\' } | Sort FullName)){
+        [pscustomobject][ordered]@{
+            Name   = $f.FullName.Substring($root.Length + 1)
+            File   = $f.Name
+            Lang   = 'python'
+            SHA256 = $(try{ (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256 -ErrorAction Stop).Hash }catch{ $null })
+            Path   = $f.FullName
+        }
+    }
+}
+## Every plugin and every 'apl' entry with its status (same statuses as aprScan_). $ok is a
+## PATH -> SHA256 table (default: this session's 'apl')
+function aplScan_($ok=$null){
+    if($null -eq $ok){ $ok = aprParse_ (aplText_) }
+    $files = @(aplFiles_)
+    $pyck = pyScan_ @($files | %{ $_.Path })
+    foreach($f in $files){
+        $a = $(if($ok.Contains($f.Name)){ $ok[$f.Name] }else{ $null })
+        $st = if(-not $f.SHA256){ 'unreadable' }elseif(-not $a){ 'NEW' }elseif($a -ne $f.SHA256){ 'CHANGED' }else{ 'approved' }
+        [pscustomobject][ordered]@{
+            Name=$f.Name; File=$f.File; Lang='python'; Status=$st; Protect=[int]$pyck[$f.Path].protect; Why=@($pyck[$f.Path].why)
+            Approved=$a; SHA256=$f.SHA256; Path=$f.Path
+        }
+    }
+    $names = @($files | %{ $_.Name })
+    foreach($k in @($ok.Keys)){
+        if($k -notIn $names){
+            [pscustomobject][ordered]@{
+                Name=$k; File=''; Lang='python'; Status='MISSING'; Protect=$null; Why=@()
+                Approved=$ok[$k]; SHA256=$null; Path=$null
+            }
+        }
+    }
+}
+## The plugin files a diamond (or any script) uses: for python, what pyscan finds (imports from
+## the plugins folder, plugin file names in strings, and what those plugins use); for powershell,
+## every plugin whose file name appears in the script (e.g. "$dyrl_PLUGINS\pdfdecoder.py")
+function aplUses_([string]$file){
+    if(-not $file -or -not (Test-Path -LiteralPath $file -PathType Leaf)){ Return }
+    if($file -match '\.pyw?$'){ Return @((pyScan_ @($file))[$file].plugins | ?{ $_ }) }
+    $pl = @(Get-ChildItem -File -Recurse -LiteralPath $dyrl_PLUGINS -Filter '*.py' -ErrorAction SilentlyContinue |
+        ?{ $_.Extension -eq '.py' -and $_.FullName -notMatch '\\__pycache__\\' })
+    if(-not $pl.Count){ Return }
+    $txt = try{ [IO.File]::ReadAllText($file) }catch{ '' }     ## (Select-String -SimpleMatch doesn't say which pattern matched)
+    $pl | ?{ $txt.IndexOf($_.Name,[StringComparison]::OrdinalIgnoreCase) -ge 0 } | %{ $_.FullName }
+}
+## Plugin check (aprGate_, runPlugin). Returns $true if the plugins in $paths, and the plugins
+## they use, may run. $who = the diamond or function using them (for the log and messages).
+function aplGate_([string[]]$paths,[string]$who){
+    $all = [ordered]@{}
+    foreach($p in @($paths)){ if($p -and -not $all.Contains($p)){ $all[$p] = $true } }
+    if(-not $all.Count){ Return $true }
+    if(-not $dyrl_CONF){ startUp }
+    $strict = ($null -eq $Global:dyrl_STRICT) -or [bool]$dyrl_STRICT
+    $ok = @((aprParse_ (aplText_)).Values)
+    $names = (@($all.Keys) | %{ Split-Path -Leaf $_ }) -join ', '
+    ## pyscan.py/macross.py don't match their pins: nothing can be checked (see aprDmd_)
+    $bad = pyPinBad_
+    if($bad.Count -and -not $strict){
+        errLog WARN 'MACROSS.pluginAudit' "$($bad -join ', ') changed (does not match the hash pinned in validation.ps1); plugins $names used by $who anyway (strict mode off)`thost=$dyrl_HN0"
+        Return $true
+    }
+    if($bad.Count){
+        errLog WARN 'MACROSS.pluginAudit' "BLOCKED python plugins $names used by $who for $USR`: $($bad -join ', ') changed (does not match the hash pinned in validation.ps1)`thost=$dyrl_HN0" -forward
+        w "`n $who was stopped: MACROSS's python files ($($bad -join ', ')) have changed, so its plugins can't be checked. Notify the admin. " -b y -f k
+        w "`n Hit ENTER to continue." g
+        Read-Host | Out-Null
+        Return $false
+    }
+    ## the plugins these plugins use (pyscan follows them all the way down)
+    $sc = pyScan_ @($all.Keys)
+    foreach($p in @($all.Keys)){ foreach($u in @($sc[$p].plugins)){ if($u -and -not $all.Contains($u)){ $all[$u] = $true } } }
+    $more = @($all.Keys | ?{ -not $sc.ContainsKey($_) })
+    if($more.Count){ $s2 = pyScan_ $more; foreach($p in $more){ $sc[$p] = $s2[$p] } }
+    $block = mkList
+    foreach($p in @($all.Keys)){
+        $sha = try{ (Get-FileHash -LiteralPath $p -Algorithm SHA256 -ErrorAction Stop).Hash }catch{ $null }
+        if($sha -and $sha -in $ok){ Continue }
+        $nm = Split-Path -Leaf $p
+        $x = "sha256=$sha`tfile=$p`thost=$dyrl_HN0"
+        $s = if($sha){ $sc[$p] }else{ @{ protect = 1; why = @('the file could not be read') } }
+        if(-not $s.protect){
+            errLog WARN 'MACROSS.pluginAudit' "Unapproved python plugin $nm used by $who for $USR (no protected functions found)`t$x" -forward
+        }
+        elseif(-not $strict){
+            errLog WARN 'MACROSS.pluginAudit' "Unapproved python plugin $nm used by $who for $USR (can reach protected functions; strict mode off)`t$x`twhy=$((@($s.why)) -join '; ')" -forward
+            w "`n NOTE: plugin $nm is not approved and can reach protected functions. It will run because strict mode is off;" y
+            w ' this has been logged.' y
+        }
+        else{
+            errLog WARN 'MACROSS.pluginAudit' "BLOCKED unapproved python plugin $nm used by $who for $USR`t$x`twhy=$((@($s.why)) -join '; ')" -forward
+            [void]$block.Add(@($nm,@($s.why)))
+        }
+    }
+    if($block.Count){
+        w "`n $who was stopped: it uses python plugins that are not approved for accessing core functions. Notify the admin for approval. " -b y -f k
+        foreach($b in @($block | Select -First 5)){
+            w "   $($b[0])" y
+            $b[1] | Select -First 3 | %{ w "      $_" a }
+        }
+        w "`n Hit ENTER to continue." g
+        Read-Host | Out-Null
+        Return $false
+    }
+    Return $true
+}
+
+function runPlugin(){   #mp
+    <#
+    ||shorthelp||
+    Run a python plugin from the corefuncs\plugins folder, after the plugin approval check.
+    Usage:
+        runPlugin -p PLUGIN [-a ARGUMENTS]
+
+    ||longhelp||
+    Python plugins are checked against the admin-approved plugin list (config key 'apl',
+    the Plugins tab of the config form) before they run, the same way as python diamonds:
+
+        approved (on the list, same hash)    runs
+        unapproved, can reach protected      refused in strict mode (logged and forwarded);
+          functions (see diamondAudit)         runs with a WARN log when strict mode is off
+        any other unapproved plugin          runs; logged
+
+    The plugins it uses are checked too. Use runPlugin in your diamonds instead of calling
+    python on $dyrl_PLUGINS files directly. (Diamonds that mention a plugin's file name are
+    also checked when they're launched.)
+
+    -p  The plugin's path relative to the plugins folder (e.g. "pdfdecoder.py"), or its
+        full path (it must be inside the plugins folder)
+    -a  The arguments for the plugin
+
+    Returns the plugin's output, or $false if it was refused or python isn't available.
+
+    ||examples||
+    Run pdfdecoder.py with two arguments:
+
+        $out = runPlugin 'pdfdecoder.py' @($pdfpath,'report')
+        if($out -is [bool] -and -not $out){ 'the plugin did not run' }
+
+    #>
+    param([string]$plugin,[object[]]$arguments=@())
+    $who = "$(@(Get-PSCallStack)[1].Command)"
+    if(-not $who -or $who -eq '<ScriptBlock>'){ $who = 'runPlugin' }
+    $root = "$dyrl_PLUGINS".TrimEnd('\')
+    $full = try{
+        if([IO.Path]::IsPathRooted($plugin)){ [IO.Path]::GetFullPath($plugin) }
+        else{ [IO.Path]::GetFullPath((Join-Path $root $plugin)) }
+    }catch{ $null }
+    if(-not $plugin -or -not $full -or -not $full.StartsWith("$root\",[StringComparison]::OrdinalIgnoreCase) -or
+       $full -notMatch '\.py$' -or -not (Test-Path -LiteralPath $full -PathType Leaf)){
+        errLog ERROR 'MACROSS.runPlugin' "$who asked for plugin '$plugin', which is not a .py file in $root"
+        w "`n runPlugin: '$plugin' is not a python plugin in $root" y
+        Return $false
+    }
+    if(-not ($MONTY -or $LIFEOFBRIAN)){
+        errLog ERROR 'MACROSS.runPlugin' "No python available to run $full for $who"
+        Return $false
+    }
+    if(-not (aplGate_ @($full) $who)){ Return $false }
+    $pa = @($full) + @($arguments | ?{ $null -ne $_ } | %{ "$_" })
+    if($MONTY){ & $dyrl_PYCROSS @pa }
+    else{ py @pa }
+}
+
 function diamondAudit(){   #mp
     <#
     ||shorthelp||
@@ -1525,8 +1720,14 @@ function diamondAudit(){   #mp
               approve NEW diamonds, update the hash of CHANGED ones, enter a hash by hand,
               or remove entries (same as the config form's Diamond scripts tab).
               Review the code before approving it! Every change is logged.
+    -plugins  same as -approve, but opens the form's Plugins tab
 
-    Only the diamond file itself is hashed, not modules it imports.
+    Python plugins (corefuncs\plugins) have their own approved list (config key 'apl')
+    and the same rules. They're checked where they're used: when a diamond that uses
+    them is launched (python imports, or the plugin's file name in the script), and by
+    runPlugin. The listing below the diamonds shows their status.
+
+    Only the diamond file itself is hashed, not modules it imports (except plugins).
 
     ||examples||
     See what's changed since the last approval:
@@ -1537,23 +1738,43 @@ function diamondAudit(){   #mp
 
         diamondAudit -approve
 
+    Approve reviewed plugins:
+
+        diamondAudit -plugins
+
     #>
-    param([switch]$approve)
+    param([switch]$approve,[switch]$plugins)
     if(-not $dyrl_CONF){ startUp }
+    if($plugins){ confForm_ -tab plugins; Return }
     if($approve){ confForm_ -tab diamonds; Return }
     $all = @(aprScan_)
-    if(-not $all.Count){ w "`n No diamond scripts were found in $dyrl_DMDS." y; Return }
-    w ''
-    $all | Select Status,Name,Lang,
+    $plg = @(aplScan_)
+    $fmt = @('Status','Name','Lang',
         @{n='Protected';e={ if($null -eq $_.Protect){ '' }elseif($_.Protect){ 'yes' }else{ 'no' } }},
-        @{n='SHA256';e={ $h = "$(if($_.SHA256){ $_.SHA256 }else{ $_.Approved })"; if($h.Length -gt 16){ $h.Substring(0,16) + '...' }else{ $h } }} |
-        Format-Table -AutoSize | Out-String | %{ Write-Host $_.TrimEnd() }
-    foreach($d in @($all | ?{ $_.Lang -eq 'python' -and $_.Status -ne 'approved' -and $_.Protect })){
-        w "`n $($d.Name) $(if(confStrict_){ 'will be refused until it is approved' }else{ 'would be refused in strict mode (now off)' }):" y
-        $d.Why | Select -First 5 | %{ w "   $_" a }
+        @{n='SHA256';e={ $h = "$(if($_.SHA256){ $_.SHA256 }else{ $_.Approved })"; if($h.Length -gt 16){ $h.Substring(0,16) + '...' }else{ $h } }})
+    $ref = $(if(confStrict_){ 'will be refused until it is approved' }else{ 'would be refused in strict mode (now off)' })
+    if(-not $all.Count){ w "`n No diamond scripts were found in $dyrl_DMDS." y }
+    else{
+        w ''
+        $all | Select $fmt | Format-Table -AutoSize | Out-String | %{ Write-Host $_.TrimEnd() }
+        foreach($d in @($all | ?{ $_.Lang -eq 'python' -and $_.Status -ne 'approved' -and $_.Protect })){
+            w "`n $($d.Name) $ref`:" y
+            $d.Why | Select -First 5 | %{ w "   $_" a }
+        }
+        if(@($all | ?{ $_.Status -ne 'approved' }).Count){
+            w "`n Use 'diamondAudit -approve' (or "config" in the main menu) to update the approved list." g
+        }
     }
-    if(@($all | ?{ $_.Status -ne 'approved' }).Count){
-        w "`n Use 'diamondAudit -approve' (or "config" in the main menu) to update the approved list." g
+    if($plg.Count){
+        w "`n PYTHON PLUGINS ($dyrl_PLUGINS)" c
+        $plg | Select $fmt | Format-Table -AutoSize | Out-String | %{ Write-Host $_.TrimEnd() }
+        foreach($d in @($plg | ?{ $_.Status -ne 'approved' -and $_.Protect })){
+            w "`n plugin $($d.Name) $ref`:" y
+            $d.Why | Select -First 5 | %{ w "   $_" a }
+        }
+        if(@($plg | ?{ $_.Status -ne 'approved' }).Count){
+            w "`n Use 'diamondAudit -plugins' (or "config" in the main menu) to update the approved plugins." g
+        }
     }
 }
 
