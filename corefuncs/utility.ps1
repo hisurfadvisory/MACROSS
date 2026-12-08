@@ -309,7 +309,7 @@ function pyGate_([string]$what){
 }
 
 function consoleDebug($x=$null,$ch=$null){
-    $ = 'Type another command for testing, "d" to reload the menu, or hit ENTER to exit debugging: '
+    $msgloop = 'Type another command for testing, "d" to reload the menu, or hit ENTER to exit debugging: '
     w "`n                         MACROSS DEBUG MODE`n" y
     macrossHelp show
     ''
@@ -753,7 +753,7 @@ function errLog(){   #mp
         $newout = [System.IO.StreamWriter]::New("$dyrl_LOG\$log",$true)
         $newout.WriteLine("$menc"); $newout.Close()
 
-        ## Log server <host|ip>:port is set by the setup wizard as 'fwd'
+        ## Log server <host|ip>:port is set in the config form as 'fwd'
         if($forward -and ('fwd' -in $dyrl_CONF.keys)){ 
             try{
                 gerwalk $dyrl_CONF.fwd
@@ -892,115 +892,6 @@ function cleanGBIO([switch]$s=$false){
     }
 }
 
-
-function pyNet(){   #mp
-    <#
-    ||shorthelp||
-    pyNet [-c YOUR_SCRIPTNAME] [-v WRITE_VALUE] [-f OUTPUT_FILENAME] [-d DEPTH]
-
-    ||longhelp||
-    This function lets scripts write results to a file in the directory
-
-        "corefuncs\pycross\gbio"
-
-    so that python & powershell scripts can easily share the same investigation data during a
-    MACROSS session. Eventually MACROSS will improve the way it handles this.
-
-    The .vf1 files are encoded in utf8.
-
-    REQUIRED:  Your script name, as well as the value you want written to that file ($val1).
-    The default file will be PROTOCULTURE.vf1, written as a json string:
-
-        { 'caller': $CALLER, 'target':$value1, 'result': $value2 }
-
-    If you are providing a large json dataset, the default writing depth is 10, but you can
-    increase it if necessary using the -d parameter.
-
-    If you need something other than this format and want to use a method outside of the
-    valkyrie functions, you can provide an alternative filename as the -f parameter to name the
-    file anything but "PROTOCULTURE", and write whatever type of data you need to it instead.
-    (The ".vf1" extension is still applied). Note that by using -f, pyNet does not format your
-    -v $value at all, it will only write the value to the file, so formatting needs to be
-    performed by your script.
-
-    If the PROTOCULTURE.vf1 file already exists, this function will check to see if the "result"
-    key contains a non-empty value. If so, it assumes this is a response from python to a query
-    from powershell, and sets that "result" value as $PROTOCULTURE.
-
-    If "result" is empty, pyNet then assumes you are responding to a python script's request,
-    and will write your $value to the "result" key of the json. Otherwise, $value gets written to
-    the "target" key in a new PROTOCULTURE.vf1 file.
-
-    ||examples||
-    if( $python_called ){
-
-        # Write the results of the python script's request
-        pyNet 'myScriptName' $value
-
-        # Or you can just write all the results the script found
-        foreach($line in $eval){
-            pyNet 'myScriptName' $line 'myResultFile'
-        }
-
-    }
-
-    ...and then your python diamond can import the macross library to read it:
-
-        $val = macross.valkyrie()
-        $val['result']
-        $val['caller']
-        $val['target']
-        $val['spiritia']
-
-
-    The file outputs are written with the extension "*.vf1" (including your custom filenames)
-    to ensure regular cleanup (see the "cleanGBIO" function elsewhere in this file).
-
-    #>
-    Param(
-        [Parameter(Mandatory)]
-        [string]$caller_,
-        $v,
-        [string]$f=$null,
-        [int]$d=10
-    )
-
-    $s = "$($dyrl_PG[1])\PROTOCULTURE.vf1"
-
-    function em_($m=$($error[0])){ errMsg -m $m -c r -f 'MACROSS.pyNet' }
-    function w2f_($w,$file=$s){
-        if($w -is [System.Management.Automation.PSCustomObject]){     ## Assuming a dict was sent as the $v value
-            try{ noBOM -f $file -t "$($w | ConvertTo-Json -Depth $d)" } ## Change depth if necessary...
-            catch{ em_ $_ }
-        }
-        else{
-            try{ noBOM -f $file -t $w -m }
-            catch{ em_ $_ }
-        }
-        if( ! (Test-Path -Path "$file") ){
-            errLog ERROR "$USR/$caller_" "Failed to write $file file during macross.valkyrie operation ($dyrl_HN0)"
-        }
-    }
-
-    if($f){
-        $f = "$($dyrl_PG[1])\$f`.vf1"   ## Use custom filename
-        w2f_ $v $f
-    }
-    elseif((Test-Path $s) -and ($caller_ -eq $CALLER)){
-        $j = Get-Content -raw $s | ConvertFrom-Json
-        if($j.result -ne 'WAITING'){ $Global:PROTOCULTURE = $j.result }
-        else{
-            $j.result = $v
-            w2f_ $j
-        }
-    }
-    else{
-        $j = [pscustomobject]@{ 'caller'=$caller_; 'target'=$v; 'result'='WAITING' }
-        w2f_ $j
-    }
-
-
-}
 
 function TL($d){    #mp
     <#
@@ -1666,6 +1557,50 @@ function urlEnc($str,$alt='%20'){   #mp
             -replace "\)",'%29' `
             -replace "=",'%3D' `
             -replace "&",'%26')
+}
+
+
+function uniCoder([string]$data,[switch]$e){   #mp
+    <#
+    ||shorthelp||
+    uniCoder [-d STRING] [-e (encode instead of decode)]
+
+    ||longhelp||
+    Decodes or encodes unicode escape sequences, the "\uXXXX" format used by json and most
+    AI/LLM APIs. Use it to make text ASCII-safe before sending it somewhere (encode), or to
+    make escaped text readable again (decode). Always returns a string.
+
+    Default (decode): every \uXXXX sequence in -d is replaced with its character.
+
+    -e (encode): every non-ASCII character (above 0x7F) becomes \uXXXX; plain ASCII text is
+    left as is. Characters outside the basic plane (emoji, etc.) become two sequences (a
+    surrogate pair), the same as json, and decode back to one character.
+
+    Note: text that already contains a literal "\u" followed by 4 hex digits gets decoded
+    too, so that kind of text doesn't round-trip.
+
+    ||examples||
+    # Draw an unbroken line in the console (box-drawing character 2500)
+    $line = (uniCoder '\u2500') * 40
+
+    # Make text ASCII-safe before sending it to an AI, and decode the escaped reply
+    $safe = uniCoder $prompt -e
+    $text = uniCoder $reply
+
+    #>
+    if([string]::IsNullOrEmpty($data)){ Return '' }
+    if($e){
+        $sb = [System.Text.StringBuilder]::new($data.Length)
+        foreach($ch in $data.ToCharArray()){
+            if([int]$ch -gt 0x7F){ [void]$sb.AppendFormat('\u{0:x4}',[int]$ch) }
+            else{ [void]$sb.Append($ch) }
+        }
+        Return $sb.ToString()
+    }
+    Return [regex]::Replace($data,'\\u([0-9a-fA-F]{4})',[System.Text.RegularExpressions.MatchEvaluator]{
+        param($m)
+        [string][char][Convert]::ToInt32($m.Groups[1].Value,16)
+    })
 }
 
 
@@ -3001,15 +2936,6 @@ function houseKeeping($reports,$tool){   #mp
     try{ Remove-Variable -Force fpath }catch{ $null }
     try{ Remove-Variable -Force flist }catch{ $null }
 }
-
-
-
-
-
-
-
-
-
 
 
 
