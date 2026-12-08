@@ -6,7 +6,7 @@
 ## setup prints the current values (pyPinNote_).
 function pyPins_(){ @{
     'pyscan.py'  = 'CD75546015AAE187CC81D5A5624FC16304F5C6BADE57D186FACC0CD2D6431FF7'
-    'macross.py' = 'DCE056A816AC920E7809E50A5C85284662A777DC5C75FFBE3A46E07FC7ACE288'
+    'macross.py' = 'CC1E69F2F7E1354697DFDD8DCAEE78E4770AB78CCD9DB9B3C2DA326A4739A971'
 } }
 ## The pinned files' current hashes, and the names of any that don't match their pin
 function pyPinNow_(){
@@ -792,46 +792,67 @@ function skSanitize([switch]$c=$false,[string]$t=$null){
 function valkyrie(){   #mp
     <#
     ||shorthelp||
-    Enrich or collect data from other MACROSS diamonds. An optional value can be
-    sent as parameter three if the called diamond's .evalmax value is 2.
+    Call other MACROSS diamonds (powershell or python), or answer a python diamond
+    that called yours. Works the same way as macross.valkyrie() in python.
     Usage:
-        valkyrie [-m SCRIPTNAME] [-c YOUR_SCRIPTNAME] [-s ADDITIONAL_PARAM_TO_SEND]
-            [-n OPEN IN NEW WINDOW]
+        valkyrie [-m DIAMOND_TO_CALL] [-c YOUR_SCRIPTNAME] [-p PROTOCULTURE_VALUE]
+            [-sp ADDITIONAL_PARAM_TO_SEND] [-n OPEN_IN_NEW_WINDOW]
+        valkyrie -p YOUR_RESPONSE -r
+        valkyrie
 
     ||longhelp||
-    Call this function from one diamond to load your current investigation values into
-    another. You can send up to 3 parameters.
+    valkyrie has three modes, matching python's macross.valkyrie():
 
-    The 1st param is the diamond ID you're calling, and is *required*. The diamond
-    also needs to be located in the diamonds folder and recognized by MACROSS, i.e. it
-    has the magic terms in the first three lines --
+    1. CALL A DIAMOND: -m is the diamond you're calling and -c is your diamond's name
+       (defaults to $CALLER). The called diamond processes the global $PROTOCULTURE; send
+       -p to set $PROTOCULTURE to a new value first. Whatever the diamond sends back is
+       returned to you, whether it's written in powershell or python.
 
-        #_sdf1
-        #_ver
-        #_class
+       The diamond you call must be in the diamonds folder and recognized by MACROSS, i.e.
+       it has the magic terms in its first three lines:
 
-    The 2nd param is the name of the diamond calling this function ($CALLER) and is
-    required. (I set this to be required so that you always have the option to have
-    your diamonds lookup attributes from  the $dyrl_LATTS array and determine its
-    .valtype, .lang, etc.)
+            #_sdf1
+            #_ver
+            #_class
 
-    The 3rd param -n will launch the diamond in a new window. You should only
-    do this with diamonds that do NOT rely on MACROSS resources and functions. The
-    new window is an entirely separate session from your running MACROSS instance.
+       -sp (or -o) is an *optional* value for the called diamond's "$spiritia" parameter,
+       if you want something other than $PROTOCULTURE to be eval'd, or if the diamond needs
+       2 eval parameters. That diamond must be coded to accept it, and its .evalmax must be
+       greater than 0.
 
-    The 4th param -s is an ***optional*** item you're passing if you want something
-    other than $PROTOCULTURE to be eval'd, or if the diamond being called requires 2 eval
-    parameters. (Note -- that diamond must be coded to accept this optional param as
-    "$spiritia", otherwise it will fail).
+       -n launches the diamond in a new window. Only do this with diamonds that do NOT rely
+       on MACROSS resources and functions; the new window is a separate session from your
+       running MACROSS instance, and nothing gets returned to you.
 
-    The $PROTOCULTURE variable should **NEVER** be passed as a parameter. It should only
-    ever be a global variable all diamonds can read. If you pass another value to valkyrie,
-    make sure the diamond you are calling has an .evalmax value greater than 0.
+       Python diamonds can't hand values back to powershell directly, so for those, valkyrie
+       writes $PROTOCULTURE to the file
 
-    (After the called diamond exits, $CALLER will be erased, but $PROTOCULTURE will remain
-    globally available unless you explicitly remove it; you can force $PROTOCULTURE to always
-    clear when the MACROSS menu loads by modifying the varCleanup function at the top of this
-    script)
+            corefuncs\pycross\gbio\PROTOCULTURE.vf1
+
+       launches the python diamond, then reads its answer back out of that file. This is all
+       done for you; the file uses the same json layout as python's macross.valkyrie():
+
+            { "caller": <your diamond>, "target": <the value to process>,
+              "result": "WAITING" | <the response>, "spiritia": <-sp value> }
+
+    2. RESPOND (-r): when a python diamond called yours, send your results back with
+
+            valkyrie -p $your_results -r
+
+       This writes -p to the "result" field of PROTOCULTURE.vf1, where the python diamond's
+       macross.valkyrie() picks it up (same as macross.valkyrie(Protoculture=x,response=True)
+       in python). Powershell diamonds called by other powershell diamonds don't need this;
+       they can just Return their results.
+
+    3. READ: call valkyrie with no parameters to get the contents of PROTOCULTURE.vf1 as an
+       object with .caller, .target, .result and .spiritia ($null if there is no file).
+
+    The $PROTOCULTURE variable should **NEVER** be passed as the -sp parameter. It should
+    only ever be a global variable all diamonds can read.
+
+    $CALLER is set to your diamond's name while the called diamond runs, and goes back to
+    its previous value afterward. $PROTOCULTURE stays globally available unless you
+    explicitly remove it; MACROSS clears it when the main menu loads again.
 
     Also remember that MACROSS intends for the following variables to be global as well, *but*
     they get cleared every time you exit a diamond back to the MACROSS menu:
@@ -841,21 +862,21 @@ function valkyrie(){   #mp
     2. $HOWMANY -- the number of successful tasks tracked between diamonds
 
     ||examples||
-    Example on how you might use the findDF function to search for diamonds that look up data on
-    hostnames, and then filtering that list of diamonds based on their .evalmax and .rtype values
-    to automatically call them via the valkyrie function to collect data on the hostnames you're
-    investigating:
+    Use the findDF function to find diamonds that look up data on hostnames and respond
+    with a string, then call each of them for every hostname you're investigating:
 
-        $results = @()
-        $list = findDF 'hostname'
-        $hostnames | foreach-object{
-            $PROTOCULTURE = $_
-            foreach( $diamond in $list ){
-                if($diamond.evalmax -gt 0 ` -and $diamond.rtype -ne 'none'){
-                    $results += $(valkyrie $diamond.fname 'MyScriptName')
-                }
+        $results = mkList
+        $list = findDF 'hostname' -r string
+        foreach($hn in $hostnames){
+            foreach($diamond in $list){
+                [void]$results.Add($(valkyrie $diamond 'MyScriptName' -p $hn))
             }
         }
+
+    Your diamond was called by a python diamond, and has finished its work:
+
+        if($dyrl_LATTS.$CALLER.lang -Like 'python*'){ valkyrie -p $my_results -r }
+        else{ Return $my_results }
 
     ** Make sure to be consistent when assigning an .rtype attribute to your diamonds, so that
     the findDF function gives you the correct diamonds every time! For example, if there are diamonds
@@ -873,75 +894,108 @@ function valkyrie(){   #mp
 
     #>
     param(
-        [Parameter(Mandatory=$true)]
-        [string]$m,
-        [Parameter(Mandatory=$true)]
-        [string]$c,
+        [string]$m=$null,
+        [string]$c=$null,
         [switch]$n=$false,
-        $sp=$null
+        [Alias('o')]$sp=$null,
+        $p=$null,
+        [switch]$r=$false
     )
 
-    function pyTool_(){
-        if($dyrl_NEWW){
-            if($sp){ launcher $diamond -n -p $lang[-1] -alt $sp -v $vtype }
-            else{ launcher $diamond -n -p $lang[-1] -v $vtype }
-        }
-        elseif($sp){ launcher $diamond -p $lang[-1] -alt $sp -v $vtype -x $sorted }
-        else{ launcher $diamond -p $lang[-1] -v $vtype -x $sorted }
+    $vf = "$($dyrl_PG[1])\PROTOCULTURE.vf1"
+    if($c){ $who = $c }else{ $who = "$CALLER" }
+
+    ## PROTOCULTURE.vf1 uses the same layout as python's macross.valkyrie()
+    function vfRead_(){
+        if(-not (Test-Path -PathType Leaf $vf)){ Return $null }
+        try{ $j = [IO.File]::ReadAllText($vf) | ConvertFrom-Json }
+        catch{ Return $null }
+        if($j -isnot [System.Management.Automation.PSCustomObject]){ Return $null }
+        Return [pscustomobject]@{ caller=$j.caller; target=$j.target; result=$j.result; spiritia=$j.spiritia }
     }
+    function vfWrite_($caller_,$target_,$result_,$spiritia_){
+        $o = [ordered]@{ caller=$caller_; target=$target_; result=$result_; spiritia=$spiritia_ }
+        try{ [IO.File]::WriteAllText($vf,($o | ConvertTo-Json -Depth 10 -Compress),[Text.UTF8Encoding]::new($false)) }
+        catch{
+            errLog ERROR "$USR/$caller_" "valkyrie could not write $vf ($($_.Exception.Message)) ($dyrl_HN0)"
+            w " valkyrie could not write $vf`: $($_.Exception.Message)" r
+        }
+    }
+    function vfWaiting_($v){ Return ($null -eq $v -or ($v -is [string] -and $v -eq 'WAITING')) }
 
 
-    $Global:CALLER = $c
-
-    if($n){ $Global:dyrl_NEWW = $true }
-
-    $vtype = $dyrl_LATTS.$c.valtype
-    $diamond = $dyrl_LATTS.$m.fname -replace "\\\\",'\'
-    $valid = setUser "$($dyrl_LATTS.$m.access)"
-    $lang = $dyrl_LATTS.$m.lang
-
-    if( $valid -and (Test-Path -Path $diamond) ){
-        startUp
-        if(-not (aprGate_ $m)){         ## same approval check as the main menu (flightDeck)
-            $Global:dyrl_NEWW = $false
-            Remove-Variable -Force CALLER -Scope Global -ErrorAction SilentlyContinue
+    ## 2. RESPOND: write -p to the "result" field for the python diamond that called you.
+    ## The file's caller/target/spiritia stay as the caller wrote them.
+    if($r){
+        if($null -eq $p){
+            errMsg -m 'valkyrie -r needs your response in -p.' -c r -f 'MACROSS.valkyrie'
             Return
         }
+        $j = vfRead_
+        if($j){ vfWrite_ $j.caller $j.target $p $j.spiritia }
+        else{ vfWrite_ $who 'WAITING' $p $null }
+        Return
+    }
+
+    ## 3. READ: no diamond to call = return the contents of PROTOCULTURE.vf1
+    if(-not $m){
+        if($null -ne $p){
+            errMsg -m 'valkyrie needs -m (the diamond to call), or -r if -p is your response.' -c r -f 'MACROSS.valkyrie'
+            Return
+        }
+        Return (vfRead_)
+    }
+
+    ## 1. CALL A DIAMOND
+    if(-not $who){
+        errMsg -m 'valkyrie needs your diamond''s name (-c).' -c r -f 'MACROSS.valkyrie'
+        Return
+    }
+    $diamond = $dyrl_LATTS.$m.fname -replace "\\\\",'\'
+    $valid = setUser "$($dyrl_LATTS.$m.access)"
+    if(-not ($valid -and $diamond -and (Test-Path -Path $diamond))){ errMsg; Return }
+
+    if($null -ne $p){ $Global:PROTOCULTURE = $p }
+    $vtype = $dyrl_LATTS.$who.valtype
+    $lang = $dyrl_LATTS.$m.lang
+    $prev = $Global:CALLER          ## restored afterward, so nested valkyrie calls keep their caller
+    $Global:CALLER = $who
+    if($n){ $Global:dyrl_NEWW = $true }
+
+    try{
+        startUp
+        if(-not (aprGate_ $m)){ Return }    ## same approval check as the main menu (flightDeck)
+
         if($lang -Like 'python*'){
-            $result = "$($dyrl_PG[1])\PROTOCULTURE.vf1"
-            $sorted = "$($N_[0]),$($N_[1] -join ''),$($N_[2] -join '')"
-            pyTool_
-            if(Test-Path $result){
-                $result = Get-Content -Raw $result | ConvertFrom-Json
-                #$tool = $result.PSObject.Properties.Name
-                if($result.result -eq 'WAITING'){
-                    Return $result.protoculture
-                }
-                else{
-                    Return $result.result
-                }
+            ## A fresh file for the python diamond to read; it writes its answer to "result"
+            $spv = $null; if($null -ne $sp -and "$sp" -ne ''){ $spv = "$sp" }
+            vfWrite_ $who $PROTOCULTURE 'WAITING' $spv
+            if($dyrl_NEWW){
+                if($spv){ launcher $diamond -n -p $lang[-1] -alt $sp -v $vtype }
+                else{ launcher $diamond -n -p $lang[-1] -v $vtype }
             }
+            elseif($spv){ launcher $diamond -p $lang[-1] -alt $sp -v $vtype }
+            else{ launcher $diamond -p $lang[-1] -v $vtype }
+
+            $j = vfRead_
+            if($j -and -not (vfWaiting_ $j.result)){ Return $j.result }
+        }
+        elseif($dyrl_NEWW){
+            ## Launches diamond in new window if user desires; WILL NOT SHARE CORE MACROSS VALUES OR FUNCTIONS!
+            if($sp -and $sp -ne $PROTOCULTURE){ launcher -n $diamond -alt $sp -v $vtype }
+            else{ launcher -n $diamond -v $vtype }
         }
         else{
-            if( $dyrl_NEWW ){
-                ## Launches diamond in new window if user desires; WILL NOT SHARE CORE MACROSS VALUES OR FUNCTIONS!
-                if($sp -and $sp -ne $PROTOCULTURE){ launcher -n $diamond -alt $sp -v $vtype }
-                else{ launcher -n $diamond -v $vtype }
-            }
-            else{
-                if($sp -and $sp -ne $PROTOCULTURE){ launcher $diamond -alt $sp -v $vtype }
-                else{ launcher $diamond -v $vtype }
-            }
-            Remove-Variable -Force CALLER -Scope Global
+            ## Powershell diamonds send their results back through the pipeline
+            if($sp -and $sp -ne $PROTOCULTURE){ launcher $diamond -alt $sp -v $vtype }
+            else{ launcher $diamond -v $vtype }
         }
-
-        $Global:dyrl_NEWW = $false  ## Always reset new-window value
-
     }
-    else{ errMsg }
-
-    Remove-Variable -Force CALLER -Scope Global
-
+    finally{
+        $Global:dyrl_NEWW = $false      ## Always reset new-window value
+        if($null -ne $prev){ $Global:CALLER = $prev }
+        else{ Remove-Variable -Force CALLER -Scope Global -ErrorAction SilentlyContinue }
+    }
 }
 
 
@@ -1030,7 +1084,6 @@ function findDF($v,$l,[switch]$e,$m=$null,$r){   #mp
     if($c){ ,@($t.toArray() | Sort -U) }
     else { Return $null }
 }
-
 
 ## Marker used to unwind nested diamond calls (valkyrie) back to the main menu after a
 ## failure has already been shown to the user.
