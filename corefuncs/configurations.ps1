@@ -99,13 +99,14 @@ function runModify($actual){
 ##                                CONFIG FORM
 ##
 ## One window for everything in the config: initial setup (confForm_ -setup, from runStart) and
-## every later change ("config" in the main menu, or diamondAudit -approve for the diamonds tab).
+## every later change ("config" in the main menu, or diamondAudit -approve / -plugins for those tabs).
 ##   Settings         python/AI/content/log paths, log server, debug restriction, strict python,
 ##                    custom keys for diamonds (add, change, remove)
 ##   Security         admin password; team passphrase (set, change, or replace the team key)
 ##   Access           access control on/off ('uac'); the six tier lists with optional GPOs ('tgp'),
 ##                    GPO lookups, and names added by hand ('tmu')
 ##   Diamond scripts  the approved diamond scripts ('apr')
+##   Plugins          the approved python plugins in corefuncs\plugins ('apl'; see aplGate_)
 ##
 ## The config key 'apr' lists the approved diamond scripts as "NAME:SHA256,NAME:SHA256,..." (or
 ## "none"); see aprParse_ and aprGate_ in validation.ps1 for how launches are checked.
@@ -120,7 +121,7 @@ function confStrict_($h=$dyrl_CONF){
 }
 ## Config keys the Settings tab never shows as custom settings: reserved values, access control,
 ## the team key and the approvals (they have their own tabs). dbg/bl0/str are its checkboxes.
-function confFormSkip_(){ @('di1','di2','uac','bl0','dbg','str','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tmu','tpk','tsk','apr','krp') }
+function confFormSkip_(){ @('di1','di2','uac','bl0','dbg','str','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tmu','tpk','tsk','apr','apl','krp') }
 
 ## KAWAMORI ROTATION AFTER TIER REMOVALS
 ## Someone removed from a tier may still hold an enrollment (or a copied .mori) for the shared
@@ -217,7 +218,7 @@ function confZoomSave_([double]$z){
     }catch{}
 }
 
-function confForm_([string]$adminpw,[ValidateSet('settings','security','access','diamonds')][string]$tab='settings',[switch]$setup){
+function confForm_([string]$adminpw,[ValidateSet('settings','security','access','diamonds','plugins')][string]$tab='settings',[switch]$setup){
     $cur = [ordered]@{}
     if($setup){
         $h = @{}
@@ -265,6 +266,7 @@ function confForm_([string]$adminpw,[ValidateSet('settings','security','access',
         man     = (confTierMap_ (confVal_ $h 'tmu'))
         tsk     = $h['tsk']         ## (as stored: the team private key, sealed with the team passphrase)
         old     = (aprParse_ (aprText_ $h))
+        oldP    = (aprParse_ (aplText_ $h))
     }
     ## Shared kawamori key files and the tiers each one grants to (see KAWAMORI ROTATION above)
     $kf = @(if(-not $setup){ confKeyFiles_ })
@@ -272,6 +274,8 @@ function confForm_([string]$adminpw,[ValidateSet('settings','security','access',
     $in.keyTiers = @(foreach($x in $kf){ ,([int[]]@(if($x.tiers){ $x.tiers }else{ 1,2,3 })) })
     w ' Checking the diamonds folder...' g
     $in.rows = @(aprScan_ $in.old)
+    w ' Checking the plugins folder...' g
+    $in.rowsP = @(aplScan_ $in.oldP)
 
     $r = @(confFormUi_ $in) | ?{ $_ -is [hashtable] } | Select -Last 1   ## (ignore any stray output)
     if($null -eq $r){
@@ -294,6 +298,11 @@ function confForm_([string]$adminpw,[ValidateSet('settings','security','access',
     if($setup -or $chg.Count){
         $v = if($r.apr.Count){ (@($r.apr.Keys) | Sort | %{ "$($_):$($r.apr[$_])" }) -join ',' }else{ 'none' }
         $h['apr'] = gerwalk -e $v
+    }
+    $chgP = aprDiff_ $in.oldP $r.apl
+    if($setup -or $chgP.Count){
+        $v = if($r.apl.Count){ (@($r.apl.Keys) | Sort | %{ "$($_):$($r.apl[$_])" }) -join ',' }else{ 'none' }
+        $h['apl'] = gerwalk -e $v
     }
     $pw = $(if($r.pw){ $r.pw }else{ $adminpw })
     if(@($r.rotate).Count){ $h['krp'] = gerwalk -e "$(confStamp_)|$(@($r.rotate) -join ', ')" }   ## cleared once every key is rotated
@@ -320,6 +329,10 @@ function confForm_([string]$adminpw,[ValidateSet('settings','security','access',
         foreach($c in $chg){
             $x = $c -replace '^\S+ '
             try{ errLog INFO 'MACROSS.diamondAudit' "Approved diamond list changed by $USR`: $c`tsha256=$(if($r.apr.Contains($x)){ $r.apr[$x] }else{ 'none' })" -forward }catch{ }
+        }
+        foreach($c in $chgP){
+            $x = $c -replace '^\S+ '
+            try{ errLog INFO 'MACROSS.pluginAudit' "Approved plugin list changed by $USR`: $c`tsha256=$(if($r.apl.Contains($x)){ $r.apl[$x] }else{ 'none' })" -forward }catch{ }
         }
     }
     w "`n Saved:" g
@@ -348,13 +361,13 @@ function confForm_([string]$adminpw,[ValidateSet('settings','security','access',
     ## Approvals only: reload so this session uses the new list
     Remove-Variable -Force dyrl_CONF,N_ -Scope Global -ErrorAction SilentlyContinue
     startUp
-    w " $($r.apr.Count) diamond script(s) approved. Hit ENTER to continue." g
+    w " $($r.apr.Count) diamond script(s) and $($r.apl.Count) python plugin(s) approved. Hit ENTER to continue." g
     Read-Host | Out-Null
 }
 
 ## The form itself. $in comes from confForm_ (current values, decoded; see there).
 ## Returns @{ set = changed settings (plaintext); raw = team key values (already encoded);
-## del = removed keys; apr = new approvals; pw = new admin password or $null; team = 'none',
+## del = removed keys; apr / apl = new diamond / plugin approvals; pw = new admin password or $null; team = 'none',
 ## 'changed' or 'new'; restart = $true unless only approvals changed; summary = list }, or $null
 ## if cancelled. Nothing is saved here.
 function confFormUi_($in){
@@ -364,6 +377,8 @@ function confFormUi_($in){
     $st = @{ result = $null; bulk = $false }       ## (event handlers can't assign this function's variables)
     $setup = [bool]$in.setup
     $cur = $in.cur; $dbg = [bool]$in.dbg; $strict = [bool]$in.strict; $rows = @($in.rows); $old = $in.old
+    $rowsP = @($in.rowsP); $oldP = $in.oldP
+    $rowsP = @($in.rowsP); $oldP = $in.oldP
     $hasTeam = [bool]$in.tsk
     $title = $(if($setup){ 'MACROSS Initial Setup' }else{ 'MACROSS Configuration' })
     $main = @('cre','hrn','con','log','fwd')
@@ -455,7 +470,7 @@ function confFormUi_($in){
         $htxt = "INITIAL SETUP: fill in each tab, then click SAVE. The Settings tab and the Security tab ($a1_ and team passphrase) are required.`nThe config will be created in: $($in.where)"
     }
     else{
-        $htxt = "Config: $($in.where)`nSaving changes to Settings, Security or Access closes MACROSS (they're loaded at startup). Diamond approvals apply right away."
+        $htxt = "Config: $($in.where)`nSaving changes to Settings, Security or Access closes MACROSS (they're loaded at startup). Diamond and plugin approvals apply right away."
     }
     [void](& $mkLabel $f $htxt 145 8 1155 40 'YELLOW' $note9)
 
@@ -467,10 +482,12 @@ function confFormUi_($in){
     $tSec = & $mkPage $tabs 'Security'
     $tAcc = & $mkPage $tabs 'Access'
     $tDia = & $mkPage $tabs 'Diamond scripts'
+    $tPlg = & $mkPage $tabs 'Plugins'
     switch($in.tab){
         'security'{ $tabs.SelectedTab = $tSec }
         'access'  { $tabs.SelectedTab = $tAcc }
         'diamonds'{ $tabs.SelectedTab = $tDia }
+        'plugins' { $tabs.SelectedTab = $tPlg }
     }
 
     ##############  Settings tab  ##############
@@ -847,56 +864,20 @@ function confFormUi_($in){
         & $setCount $k
     }
 
-    ##############  Diamond scripts tab  ##############
-    [void](& $mkLabel $tDia ($(if($setup){ "Every diamond script already installed is approved; uncheck any you don't want. " }else{ '' }) +
-        "Check 'Approve' to allow a script; its approved hash must match the file.`nUnapproved python that can reach protected " +
-        $(if($strict){ "functions (Protected = yes, shown in red) is refused at launch; other unapproved scripts run, but are logged.`n" }
-          else{ "functions (Protected = yes) would be refused in strict mode, which is OFF (Settings tab): they run, but are logged.`n" }) +
-        'Review the code before approving it ("View code"). Approval changes apply as soon as you SAVE.') 6 6 1270 46 'YELLOW' $note9)
-
-    $g = New-Object System.Windows.Forms.DataGridView
-    $g.Location = New-Object System.Drawing.Point(6,56)
-    $g.Size = New-Object System.Drawing.Size(1270,400)
-    $g.AllowUserToAddRows = $false
-    $g.AllowUserToDeleteRows = $false
-    $g.AllowUserToResizeRows = $false
-    $g.RowHeadersVisible = $false
-    $g.SelectionMode = 'FullRowSelect'
-    $g.MultiSelect = $true
-    $g.BackgroundColor = 'BLACK'
-    $g.GridColor = 'DIMGRAY'
-    $g.BorderStyle = 'None'
-    $g.EnableHeadersVisualStyles = $false
-    $g.ColumnHeadersDefaultCellStyle.BackColor = 'NAVY'
-    $g.ColumnHeadersDefaultCellStyle.ForeColor = 'YELLOW'
-    $g.ColumnHeadersHeightSizeMode = 'AutoSize'
-    $g.DefaultCellStyle.BackColor = 'BLACK'
-    $g.DefaultCellStyle.ForeColor = 'WHITE'
-    $g.DefaultCellStyle.SelectionBackColor = 'DARKSLATEBLUE'
-    $g.DefaultCellStyle.SelectionForeColor = 'WHITE'
-    $g.ShowCellToolTips = $true
-    $tDia.Controls.Add($g)
-
-    $ca = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
-    $ca.Name = 'ok'; $ca.HeaderText = 'Approve'; $ca.Width = 65; $ca.SortMode = 'NotSortable'
-    [void]$g.Columns.Add($ca)
-    $g.AutoSizeRowsMode = 'AllCells'                ## (rows follow the text size)
-    foreach($c in @(@('name','Diamond',150,$false),@('lang','Type',80,$true),@('status','Status',100,$true),
-                    @('prot','Protected',75,$true),@('apr','Approved SHA256',397,$false),@('cur','Current SHA256 (file)',397,$true))){
-        $col = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-        $col.Name = $c[0]; $col.HeaderText = $c[1]; $col.Width = $c[2]; $col.ReadOnly = $c[3]
-        $col.SortMode = 'NotSortable'
-        if($c[0] -in @('apr','cur')){ $col.DefaultCellStyle.Font = $small }
-        [void]$g.Columns.Add($col)
-    }
+    ##############  Diamond scripts and Plugins tabs  ##############
+    ## Both tabs are an approval grid made by $mkApr. Their event handlers reach their own grid
+    ## through the sender (a button's Tag is its grid; a grid's Tag is @{kind; old; tip}), because
+    ## a handler only sees this function's variables, not the ones $mkApr had while building.
 
     ## Status and colors from the row's current values
     $status = {
         param($row)
+        $gi = $row.DataGridView.Tag
         $ok = [bool]$row.Cells['ok'].Value
         $a = "$($row.Cells['apr'].Value)".Trim()
         $c = "$($row.Cells['cur'].Value)"
-        $blocked = $strict -and "$($row.Cells['lang'].Value)" -eq 'python' -and "$($row.Cells['prot'].Value)" -eq 'yes'
+        $py = ($gi.kind -eq 'plugin') -or "$($row.Cells['lang'].Value)" -eq 'python'
+        $blocked = $strict -and $py -and "$($row.Cells['prot'].Value)" -eq 'yes'
         if($row.Tag){
             if(-not $c){ $s = 'unreadable'; $fc = 'ORANGE' }
             elseif($ok -and $a -eq $c){ $s = 'approved'; $fc = 'LIGHTGREEN'; $blocked = $false }
@@ -911,87 +892,157 @@ function confFormUi_($in){
         $row.Cells['name'].Style.ForeColor = $fc
     }
 
-    foreach($r in $rows){
-        $row = $g.Rows[$g.Rows.Add()]
-        $row.Tag = $r.Path                  ## $null when the file is missing
-        $aok = [bool]$r.Approved; $ahash = "$($r.Approved)"
-        if($setup -and $r.Path -and $r.SHA256){ $aok = $true; $ahash = "$($r.SHA256)" }    ## (setup approves what's installed)
-        $row.Cells['ok'].Value = $aok
-        $row.Cells['name'].Value = "$($r.Name)"
-        $row.Cells['name'].ReadOnly = [bool]$r.Path
-        $row.Cells['lang'].Value = "$($r.Lang)"
-        $row.Cells['prot'].Value = $(if($null -eq $r.Protect){ '' }elseif($r.Protect){ 'yes' }else{ 'no' })
-        $row.Cells['prot'].Style.ForeColor = $(if($row.Cells['prot'].Value -eq 'yes'){ 'LIGHTGREEN' }else{ 'TOMATO' })
-        if(@($r.Why).Count){ $row.Cells['prot'].ToolTipText = (@($r.Why) -join "`n") }
-        $row.Cells['apr'].Value = $ahash
-        $row.Cells['cur'].Value = "$($r.SHA256)"
-        & $status $row
+    ## $kind = 'diamond' or 'plugin'; $rows from aprScan_/aplScan_; $old = the saved approvals
+    $mkApr = {
+        param($page,$rows,$old,[string]$kind,[string]$intro)
+        $what = $(if($kind -eq 'plugin'){ 'plugin' }else{ 'script' })
+        [void](& $mkLabel $page ($(if($setup){ "Every $what already installed is approved; uncheck any you don't want. " }else{ '' }) + $intro +
+            "Review the code before approving it (`"View code`"). Approval changes apply as soon as you SAVE.") 6 6 1270 46 'YELLOW' $note9)
+
+        $gd = New-Object System.Windows.Forms.DataGridView
+        $gd.Location = New-Object System.Drawing.Point(6,56)
+        $gd.Size = New-Object System.Drawing.Size(1270,400)
+        $gd.AllowUserToAddRows = $false
+        $gd.AllowUserToDeleteRows = $false
+        $gd.AllowUserToResizeRows = $false
+        $gd.RowHeadersVisible = $false
+        $gd.SelectionMode = 'FullRowSelect'
+        $gd.MultiSelect = $true
+        $gd.BackgroundColor = 'BLACK'
+        $gd.GridColor = 'DIMGRAY'
+        $gd.BorderStyle = 'None'
+        $gd.EnableHeadersVisualStyles = $false
+        $gd.ColumnHeadersDefaultCellStyle.BackColor = 'NAVY'
+        $gd.ColumnHeadersDefaultCellStyle.ForeColor = 'YELLOW'
+        $gd.ColumnHeadersHeightSizeMode = 'AutoSize'
+        $gd.DefaultCellStyle.BackColor = 'BLACK'
+        $gd.DefaultCellStyle.ForeColor = 'WHITE'
+        $gd.DefaultCellStyle.SelectionBackColor = 'DARKSLATEBLUE'
+        $gd.DefaultCellStyle.SelectionForeColor = 'WHITE'
+        $gd.ShowCellToolTips = $true
+        $gd.Tag = @{ kind = $kind; old = $old; tip = $null }
+        $page.Controls.Add($gd)
+
+        $ca = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
+        $ca.Name = 'ok'; $ca.HeaderText = 'Approve'; $ca.Width = 65; $ca.SortMode = 'NotSortable'
+        [void]$gd.Columns.Add($ca)
+        $gd.AutoSizeRowsMode = 'AllCells'                ## (rows follow the text size)
+        $cols = if($kind -eq 'plugin'){
+            @(@('name','Plugin (path in the plugins folder)',230,$false),@('status','Status',100,$true),@('prot','Protected',75,$true),
+              @('apr','Approved SHA256',397,$false),@('cur','Current SHA256 (file)',397,$true))
+        }
+        else{
+            @(@('name','Diamond',150,$false),@('lang','Type',80,$true),@('status','Status',100,$true),@('prot','Protected',75,$true),
+              @('apr','Approved SHA256',397,$false),@('cur','Current SHA256 (file)',397,$true))
+        }
+        foreach($c in $cols){
+            $col = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
+            $col.Name = $c[0]; $col.HeaderText = $c[1]; $col.Width = $c[2]; $col.ReadOnly = $c[3]
+            $col.SortMode = 'NotSortable'
+            if($c[0] -in @('apr','cur')){ $col.DefaultCellStyle.Font = $small }
+            [void]$gd.Columns.Add($col)
+        }
+
+        foreach($r in @($rows)){
+            $row = $gd.Rows[$gd.Rows.Add()]
+            $row.Tag = $r.Path                  ## $null when the file is missing
+            $aok = [bool]$r.Approved; $ahash = "$($r.Approved)"
+            if($setup -and $r.Path -and $r.SHA256){ $aok = $true; $ahash = "$($r.SHA256)" }    ## (setup approves what's installed)
+            $row.Cells['ok'].Value = $aok
+            $row.Cells['name'].Value = "$($r.Name)"
+            $row.Cells['name'].ReadOnly = [bool]$r.Path
+            if($kind -ne 'plugin'){ $row.Cells['lang'].Value = "$($r.Lang)" }
+            $row.Cells['prot'].Value = $(if($null -eq $r.Protect){ '' }elseif($r.Protect){ 'yes' }else{ 'no' })
+            $row.Cells['prot'].Style.ForeColor = $(if($row.Cells['prot'].Value -eq 'yes'){ 'LIGHTGREEN' }else{ 'TOMATO' })
+            if(@($r.Why).Count){ $row.Cells['prot'].ToolTipText = (@($r.Why) -join "`n") }
+            $row.Cells['apr'].Value = $ahash
+            $row.Cells['cur'].Value = "$($r.SHA256)"
+            & $status $row
+        }
+
+        $gd.Tag.tip = & $mkLabel $page '' 6 460 1270 48 'SILVER' $small
+
+        ## Checkboxes only report a change once the edit is committed
+        $gd.Add_CurrentCellDirtyStateChanged({
+            param($s,$e)
+            if($s.IsCurrentCellDirty -and $s.CurrentCell -is [System.Windows.Forms.DataGridViewCheckBoxCell]){
+                [void]$s.CommitEdit('CurrentCellChange')
+            }
+        })
+        $gd.Add_CellValueChanged({
+            param($s,$e)
+            if($e.RowIndex -lt 0){ Return }
+            $row = $s.Rows[$e.RowIndex]
+            ## Approving a file with no approved hash yet approves its current contents
+            if($s.Columns[$e.ColumnIndex].Name -eq 'ok' -and [bool]$row.Cells['ok'].Value -and
+               -not "$($row.Cells['apr'].Value)".Trim() -and "$($row.Cells['cur'].Value)"){
+                $row.Cells['apr'].Value = "$($row.Cells['cur'].Value)"
+            }
+            & $status $row
+        })
+        ## Show pyscan's reasons for the selected row
+        $gd.Add_SelectionChanged({
+            param($s,$e)
+            $tip = $s.Tag.tip
+            $row = $s.CurrentRow
+            if(-not $row){ $tip.Text = ''; Return }
+            $why = "$($row.Cells['prot'].ToolTipText)"
+            $where = if($row.Tag){ "$($row.Tag)" }elseif($s.Tag.kind -eq 'plugin'){ 'No file in the plugins folder.' }else{ 'No file in the diamonds folder.' }
+            if($why){ $tip.Text = "$where`nProtected because: $($why -replace "`n",' | ')" }
+            else{ $tip.Text = $where }
+        })
+
+        $bUse = & $mkButton $page 'Use current hash' 6 514 150
+        $bAdd = & $mkButton $page 'Add entry' 166 514 110
+        $bDel = & $mkButton $page 'Remove selected' 286 514 140
+        $bView = & $mkButton $page 'View code' 436 514 110
+        foreach($b in @($bUse,$bAdd,$bDel,$bView)){ $b.Tag = $gd }
+
+        ## Approve the selected files as they are now
+        $bUse.Add_Click({
+            param($s,$e)
+            foreach($row in @($s.Tag.SelectedRows)){
+                $c = "$($row.Cells['cur'].Value)"
+                if($row.Tag -and $c){ $row.Cells['apr'].Value = $c; $row.Cells['ok'].Value = $true }
+            }
+        })
+        ## A hand-entered approval (e.g. a file that will be copied in later)
+        $bAdd.Add_Click({
+            param($s,$e)
+            $gx = $s.Tag
+            $row = $gx.Rows[$gx.Rows.Add()]
+            $row.Tag = $null
+            $row.Cells['ok'].Value = $true
+            $row.Cells['prot'].Value = ''
+            & $status $row
+            $gx.ClearSelection()
+            $gx.CurrentCell = $row.Cells['name']
+            [void]$gx.BeginEdit($true)
+        })
+        ## Unapprove the selected rows (hand-entered rows that were never saved are dropped)
+        $bDel.Add_Click({
+            param($s,$e)
+            $gx = $s.Tag
+            foreach($row in @($gx.SelectedRows)){
+                $nm = "$($row.Cells['name'].Value)".Trim()
+                if(-not $row.Tag -and -not ($nm -and $gx.Tag.old.Contains($nm))){ $gx.Rows.Remove($row) }
+                else{ $row.Cells['ok'].Value = $false }
+            }
+        })
+        $bView.Add_Click({
+            param($s,$e)
+            $row = $s.Tag.CurrentRow
+            if($row -and $row.Tag){ Start-Process notepad.exe -ArgumentList "`"$($row.Tag)`"" }
+        })
+        Return $gd
     }
 
-    $tip = & $mkLabel $tDia '' 6 460 1270 48 'SILVER' $small
-
-    ## Checkboxes only report a change once the edit is committed
-    $g.Add_CurrentCellDirtyStateChanged({
-        if($g.IsCurrentCellDirty -and $g.CurrentCell -is [System.Windows.Forms.DataGridViewCheckBoxCell]){
-            [void]$g.CommitEdit('CurrentCellChange')
-        }
-    })
-    $g.Add_CellValueChanged({
-        param($s,$e)
-        if($e.RowIndex -lt 0){ Return }
-        $row = $g.Rows[$e.RowIndex]
-        ## Approving a file with no approved hash yet approves its current contents
-        if($g.Columns[$e.ColumnIndex].Name -eq 'ok' -and [bool]$row.Cells['ok'].Value -and
-           -not "$($row.Cells['apr'].Value)".Trim() -and "$($row.Cells['cur'].Value)"){
-            $row.Cells['apr'].Value = "$($row.Cells['cur'].Value)"
-        }
-        & $status $row
-    })
-    ## Show pyscan's reasons for the selected row
-    $g.Add_SelectionChanged({
-        $row = $g.CurrentRow
-        if(-not $row){ $tip.Text = ''; Return }
-        $why = "$($row.Cells['prot'].ToolTipText)"
-        $where = if($row.Tag){ "$($row.Tag)" }else{ 'No file in the diamonds folder.' }
-        if($why){ $tip.Text = "$where`nProtected because: $($why -replace "`n",' | ')" }
-        else{ $tip.Text = $where }
-    })
-
-    $bUse = & $mkButton $tDia 'Use current hash' 6 514 150
-    $bAdd = & $mkButton $tDia 'Add entry' 166 514 110
-    $bDel = & $mkButton $tDia 'Remove selected' 286 514 140
-    $bView = & $mkButton $tDia 'View code' 436 514 110
-
-    ## Approve the selected files as they are now
-    $bUse.Add_Click({
-        foreach($row in @($g.SelectedRows)){
-            $c = "$($row.Cells['cur'].Value)"
-            if($row.Tag -and $c){ $row.Cells['apr'].Value = $c; $row.Cells['ok'].Value = $true }
-        }
-    })
-    ## A hand-entered approval (e.g. a script that will be copied in later)
-    $bAdd.Add_Click({
-        $row = $g.Rows[$g.Rows.Add()]
-        $row.Tag = $null
-        $row.Cells['ok'].Value = $true
-        $row.Cells['prot'].Value = ''
-        & $status $row
-        $g.ClearSelection()
-        $g.CurrentCell = $row.Cells['name']
-        [void]$g.BeginEdit($true)
-    })
-    ## Unapprove the selected rows (hand-entered rows that were never saved are dropped)
-    $bDel.Add_Click({
-        foreach($row in @($g.SelectedRows)){
-            $nm = "$($row.Cells['name'].Value)".Trim()
-            if(-not $row.Tag -and -not ($nm -and $old.Contains($nm))){ $g.Rows.Remove($row) }
-            else{ $row.Cells['ok'].Value = $false }
-        }
-    })
-    $bView.Add_Click({
-        $row = $g.CurrentRow
-        if($row -and $row.Tag){ Start-Process notepad.exe -ArgumentList "`"$($row.Tag)`"" }
-    })
+    $g = & $mkApr $tDia $rows $old 'diamond' ("Check 'Approve' to allow a script; its approved hash must match the file.`nUnapproved python that can reach protected " +
+        $(if($strict){ "functions (Protected = yes, shown in red) is refused at launch; other unapproved scripts run, but are logged.`n" }
+          else{ "functions (Protected = yes) would be refused in strict mode, which is OFF (Settings tab): they run, but are logged.`n" }))
+    $gp = & $mkApr $tPlg $rowsP $oldP 'plugin' ("Python files in $dyrl_PLUGINS. Diamonds that use a plugin (or runPlugin) check it first. " +
+        $(if($strict){ "An unapproved plugin that can reach protected`nfunctions (Protected = yes, shown in red) is refused, and so is the diamond using it; other unapproved plugins run, but are logged.`n" }
+          else{ "Unapproved plugins that can reach protected`nfunctions (Protected = yes) would be refused in strict mode, which is OFF (Settings tab): they run, but are logged.`n" }))
 
     ##############  Save / cancel  ##############
     $bSave = & $mkButton $f 'SAVE' 1050 664 120
@@ -1004,7 +1055,7 @@ function confFormUi_($in){
         $f.Close()
     })
     $bSave.Add_Click({
-        [void]$g.EndEdit()
+        [void]$g.EndEdit(); [void]$gp.EndEdit()
         $bad = New-Object System.Collections.ArrayList     ## @(tab page, message)
         $warn = New-Object System.Collections.ArrayList
         $sum = New-Object System.Collections.ArrayList
@@ -1111,19 +1162,24 @@ function confFormUi_($in){
             [void]$warn.Add('Access control is off: the tier lists are saved, but anyone can run MACROSS.')
         }
 
-        ## Approvals
-        $new = [ordered]@{}
-        foreach($row in $g.Rows){
-            if(-not [bool]$row.Cells['ok'].Value){ Continue }
-            $n = "$($row.Cells['name'].Value)".Trim()
-            $ah = "$($row.Cells['apr'].Value)".Trim()
-            if($n -notMatch '^[\w\.\-]+$'){ [void]$bad.Add(@($tDia,"'$n': diamond names can only use letters, numbers, '.', '-' and '_'")); Continue }
-            if($ah -notMatch '^[0-9a-fA-F]{64}$'){ [void]$bad.Add(@($tDia,"$n`: the approved SHA256 must be 64 hexadecimal characters")); Continue }
-            if($new.Contains($n)){ [void]$bad.Add(@($tDia,"$n is listed more than once")); Continue }
-            $new[$n] = $ah.ToUpper()
+        ## Approvals (diamonds 'apr', plugins 'apl')
+        $news = @{}
+        foreach($ap in @(@('diamond',$g,$tDia,$old,'^[\w\.\-]+$',"diamond names can only use letters, numbers, '.', '-' and '_'"),
+                         @('plugin',$gp,$tPlg,$oldP,'^[\w\.\-]+(\\[\w\.\-]+)*\.py$',"plugins are .py paths inside the plugins folder (letters, numbers, '.', '-', '_' and '\')"))){
+            $new = [ordered]@{}
+            foreach($row in $ap[1].Rows){
+                if(-not [bool]$row.Cells['ok'].Value){ Continue }
+                $n = "$($row.Cells['name'].Value)".Trim()
+                $ah = "$($row.Cells['apr'].Value)".Trim()
+                if($n -notMatch $ap[4]){ [void]$bad.Add(@($ap[2],"'$n': $($ap[5])")); Continue }
+                if($ah -notMatch '^[0-9a-fA-F]{64}$'){ [void]$bad.Add(@($ap[2],"$n`: the approved SHA256 must be 64 hexadecimal characters")); Continue }
+                if($new.Contains($n)){ [void]$bad.Add(@($ap[2],"$n is listed more than once")); Continue }
+                $new[$n] = $ah.ToUpper()
+            }
+            if($setup){ [void]$sum.Add("$($new.Count) $(if($ap[0] -eq 'plugin'){ 'python plugin(s)' }else{ 'diamond script(s)' }) approved") }
+            else{ foreach($c in (aprDiff_ $ap[3] $new)){ [void]$sum.Add("$c ($($ap[0]))") } }
+            $news[$ap[0]] = $new
         }
-        if($setup){ [void]$sum.Add("$($new.Count) diamond script(s) approved") }
-        else{ foreach($c in (aprDiff_ $old $new)){ [void]$sum.Add("$c (diamond)") } }
 
         if($bad.Count){
             $tabs.SelectedTab = $bad[0][0]
@@ -1194,7 +1250,7 @@ function confFormUi_($in){
         }
         finally{ if($priv){ kngWipe_ $priv }; $f.Cursor = [System.Windows.Forms.Cursors]::Default }
 
-        $st.result = @{ set = $set; raw = $raw; del = @($del); apr = $new; pw = $pw; team = $team; restart = $restart; summary = @($sum); rotate = $rotate }
+        $st.result = @{ set = $set; raw = $raw; del = @($del); apr = $news.diamond; apl = $news.plugin; pw = $pw; team = $team; restart = $restart; summary = @($sum); rotate = $rotate }
         $f.Close()
     })
 
@@ -1285,13 +1341,15 @@ function confFormUi_($in){
                 }
                 foreach($x in $c.Controls){ $todo.Push($x) }
             }
-            ## a whole SHA256 in the hash columns (text width doesn't scale exactly with the size)
-            $hw = [System.Windows.Forms.TextRenderer]::MeasureText(('0' * 64),$g.Columns['cur'].DefaultCellStyle.Font).Width + 12
-            foreach($hc in @('apr','cur')){ if($g.Columns[$hc].Width -lt $hw){ $g.Columns[$hc].Width = $hw } }
-            ## ...taking the room from the Diamond column (down to 90 x size), so there's no side scrolling
-            $over = 0; foreach($gc in $g.Columns){ $over += $gc.Width }
-            $over -= $g.ClientSize.Width - [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth - 2
-            if($over -gt 0){ $g.Columns['name'].Width = [math]::Max([int](90 * $k),$g.Columns['name'].Width - $over) }
+            foreach($gx in @($g,$gp)){
+                ## a whole SHA256 in the hash columns (text width doesn't scale exactly with the size)
+                $hw = [System.Windows.Forms.TextRenderer]::MeasureText(('0' * 64),$gx.Columns['cur'].DefaultCellStyle.Font).Width + 12
+                foreach($hc in @('apr','cur')){ if($gx.Columns[$hc].Width -lt $hw){ $gx.Columns[$hc].Width = $hw } }
+                ## ...taking the room from the Diamond/Plugin column (down to 90 x size), so there's no side scrolling
+                $over = 0; foreach($gc in $gx.Columns){ $over += $gc.Width }
+                $over -= $gx.ClientSize.Width - [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth - 2
+                if($over -gt 0){ $gx.Columns['name'].Width = [math]::Max([int](90 * $k),$gx.Columns['name'].Width - $over) }
+            }
             $f.ClientSize = New-Object System.Drawing.Size([int]($zm.w * $k),[int]($zm.h * $k))
         }
         finally{
@@ -1665,7 +1723,7 @@ function confOverrides_([hashtable]$h){
     try{
         $o = Get-Content -Raw $p.overrides | ConvertFrom-Json
         foreach($pr in $o.PSObject.Properties){
-            if($pr.Name -in @('di1','di2','uac','bl0','dbg','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tmu','tpk','tsk','apr','str','krp')){ Continue }
+            if($pr.Name -in @('di1','di2','uac','bl0','dbg','tr1','tr2','tr3','ta1','ta2','ta3','tgp','tmu','tpk','tsk','apr','apl','str','krp')){ Continue }
             $h[$pr.Name] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($pr.Value)"))
         }
     }
