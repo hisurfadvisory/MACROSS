@@ -49,7 +49,8 @@ if ms.CALLER:
         ## In python, MACROSS's valkyrie function handles both retrieving and forwarding a PROTOCULTURE
         ## value back and forth with powershell by using disposable ".vf1" files in the local
         ## folder "macross_core\corefuncs\pycross\gbio". Here, we send the encoded text back to
-        ## powershell for this demo by setting "response=True".
+        ## powershell for this demo by setting "response=True". (Powershell's valkyrie works the same
+        ## way; a powershell diamond answering python uses "valkyrie -p <results> -r".)
         ms.valkyrie(Protoculture=processed,response=True)
 
     else:
@@ -75,9 +76,10 @@ if ms.CALLER:
                 ms.valkyrie(Protoculture=processed,response=True)       ## Send the response back to the python diamond
 
 
-        ## A quick primer on shipping PROTOCULTURE between shells: from powershell -> python,
-        ## MACROSS uses environment variables to set the macross.PROTOCULTURE value. From 
-        ## python -> powershell or python -> python, it uses the t800 files. Not to get too confusing, 
+        ## A quick primer on shipping PROTOCULTURE between shells: valkyrie works the same way in
+        ## powershell and python. From powershell -> python, MACROSS sets macross.PROTOCULTURE from an
+        ## environment variable, and powershell's valkyrie also writes it to the PROTOCULTURE.vf1 file.
+        ## From python -> powershell or python -> python, it uses the .vf1 files. Not to get too confusing,
         ## but in instances where you jump from python -> powershell -> back to python during the same 
         ## investigation, if powershell switches up the target value, macross.PROTOCULTURE becomes a 
         ## stale value, while macross.valkyrie()['result'] is the new primary target. Clear as mud, right? 
@@ -130,7 +132,9 @@ else:
     input()
 
     ## getFile() lets you open an explorer window to quickly get a filepath
-    PROTOCULTURE = ms.getFile()
+    PROTOCULTURE = ms.getFile(opendir=f'C:\\Users\\{ms.USR}')
+    if PROTOCULTURE == '':
+        exit()
 
     ## Use MACROSS's findDF() to find other diamonds that can help enrich or transform your diamond's
     ## outputs. This function searches the LATTS object for diamond attributes based on filters you provide.
@@ -158,9 +162,10 @@ else:
         ## This requires knowing what Diamond to call, and telling valkyrie() that your diamond script is the CALLER.
         ms.valkyrie(Diamond=r,Caller='BASARA',Protoculture=PROTOCULTURE)
 
-        ## If you examine the PSEXAMPLE.ps1 script, in the section where it checks whether a $CALLER exists
-        ## (around line 135) you'll see it performing a lookup on $CALLER (BASARA) to figure out what we want and
-        ## whether it can reply directly, or if it has to use MACROSS's pyNET function to respond to python scripts.
+        ## If you examine the MYLENE.ps1 script, in the section where it checks whether a $CALLER exists
+        ## (around line 130) you'll see it performing a lookup on $CALLER (BASARA) to figure out what we want and
+        ## whether it can reply directly, or if it has to use "valkyrie -p <results> -r" to respond to python
+        ## scripts (the powershell version of valkyrie(Protoculture=<results>,response=True)).
 
         ## Call the valkyrie function without args to retrieve the powershell response, which is
         ## a dictionary containing "caller", "target", "spiritia" and "result" indexes.
