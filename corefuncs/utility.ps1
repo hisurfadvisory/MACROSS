@@ -1636,14 +1636,15 @@ function decodePdf($filepath,[switch]$preserve,[switch]$split){   #mp
     $emsg = "Failed to extract text from $filepath"
     $filename = $filepath -replace "^.+\\" -replace "\.\w+$"
     $readfrom = "$dyrl_TMP\decoded-pdf-$filename.vf1"
-    $pyargs = @("$dyrl_PLUGINS\pdfdecoder.py",$filepath,$filename)
+    $pyargs = @($filepath,$filename)
     if($preserve){ $pyargs += '1' }
-    if($MONTY){ & $dyrl_PYCROSS @pyargs }
-    elseif($LIFEOFBRIAN){ py @pyargs }
-    else{
-        errLog ERROR "MACROSS.decodePdf" "No python available to decode $filepath"
+    ## (runPlugin checks the plugin against the approved plugins list first)
+    $ran = runPlugin 'pdfdecoder.py' $pyargs
+    if($ran -is [bool] -and -not $ran){
+        errLog ERROR "MACROSS.decodePdf" "pdfdecoder.py did not run (no python, or the plugin was refused); could not decode $filepath"
         Return ''
     }
+    $ran | Out-Host
     if(-not (Test-Path $readfrom)){
         errLog ERROR "MACROSS.decodePdf" $emsg
         Return ''
@@ -2936,6 +2937,15 @@ function houseKeeping($reports,$tool){   #mp
     try{ Remove-Variable -Force fpath }catch{ $null }
     try{ Remove-Variable -Force flist }catch{ $null }
 }
+
+
+
+
+
+
+
+
+
 
 
 
