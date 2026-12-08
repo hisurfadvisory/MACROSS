@@ -1,4 +1,4 @@
-""" MACROSS ce v1.0 python conversion of MACROSS powershell utilities
+""" MACROSS v1.0 python conversion of MACROSS powershell utilities
 
  This library imports a lot of common functions, so I just make them available here
  to avoid having to code multiple imports into a script. i.e. instead of importing
