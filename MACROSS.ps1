@@ -77,7 +77,9 @@
         -Your powershell & python diamonds go in the \diamonds folder
         -Files containing common classes, powershell modules, or extra functionality
             need to go in the \corefuncs\plugins folder. You can reference this
-            folder with the global $dyrl_PLUGINS variable.
+            folder with the global $dyrl_PLUGINS variable. Python plugins need an
+            admin's approval like python diamonds (config form > Plugins tab); run
+            them with "runPlugin" instead of calling python on them directly.
 
 		1. For your ps & python scripts to work in MACROSS, reserve the first 3 lines;
 		    for the FIRST line of your script, add
@@ -281,7 +283,19 @@ Write-Host -f GREEN "`n       Loading core functions:`n"
 ##################################
 ## Import core functions; quit if requirements not met
 ##################################
-$cores = $hk_SITE.Order
+## site.ps1 is required: it lists the core files to load, in order ($dyrl_SITE.Order), and the
+## per-deployment settings (locked in further down, once lockIn exists)
+try{
+    if(-not (Test-Path "$PSScriptRoot\corefuncs\site.ps1")){ throw 'the file was not found' }
+    . "$PSScriptRoot\corefuncs\site.ps1"
+    if(-not ($Global:dyrl_SITE -and $dyrl_SITE.Order -and @($dyrl_SITE.Order.Keys).Count)){ throw "it has no 'Order' list" }
+}
+catch{
+    Write-Host -f CYAN "`n       ERROR! corefuncs\site.ps1 failed to load: $($_.Exception.Message)`n       Exiting."
+    Remove-Variable dyrl_* -Scope Global
+    Exit
+}
+$cores = $dyrl_SITE.Order
 Foreach( $cf in $cores.keys ){
     if( Test-Path "$PSScriptRoot\corefuncs\$cf" ){
         try{
@@ -344,21 +358,11 @@ lockIn -n dyrl_PLUGINS -v "$dyrl_MACROSS\corefuncs\plugins"         ## Additiona
 lockIn -n dyrl_RESOURCES -v "$dyrl_MACROSS\corefuncs\resources"     ## Any common csv/json/whatever files your diamonds might need go in $dyrl_RESOURCES
 lockIn -n dyrl_CONFIG -v @("$dyrl_MACROSS\corefuncs\macross.conf")   ## Local config (see confPaths_)
 
-## Optional per-deployment settings (central config path, tier groups, admin signing key).
-## Sign this file along with the rest of MACROSS; see corefuncs\site.ps1.example.
-if(Test-Path "$dyrl_MACROSS\corefuncs\site.ps1"){
-    try{
-        . "$dyrl_MACROSS\corefuncs\site.ps1"
-        if($Global:dyrl_SITE){
-            $site_ = $dyrl_SITE.Clone(); Remove-Variable dyrl_SITE -Scope Global -Force
-            lockIn -n dyrl_SITE -v $site_; Remove-Variable site_
-        }
-    }
-    catch{
-        Write-Host -f CYAN "`n       ERROR! corefuncs\site.ps1 failed to load: $($_.Exception.Message)`n       Exiting."
-        Exit
-    }
-}
+## Per-deployment settings (core file order, central config path, tier groups, admin signing
+## key), loaded from corefuncs\site.ps1 before the core files. Lock them in now that lockIn exists.
+## Sign site.ps1 along with the rest of MACROSS; see corefuncs\site.ps1.example.
+$site_ = $dyrl_SITE.Clone(); Remove-Variable dyrl_SITE -Scope Global -Force
+lockIn -n dyrl_SITE -v $site_; Remove-Variable site_
 cls
 
 $rn = $(Get-Random -Minimum 0 -Maximum 12)     ## -Maximum is exclusive; art is numbered 0-11
