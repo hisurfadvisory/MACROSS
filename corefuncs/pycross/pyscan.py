@@ -11,10 +11,16 @@
  need approving. It is not a sandbox; it can't see what imported third-party
  packages do, and it can't stop someone running python by hand outside MACROSS.
 
+ Plugins (the corefuncs plugins folder, approved separately in config key 'apl') are checked the same
+ way. plugins() lists the plugin files a script uses: modules it imports from the plugins
+ folder, and plugin file names in its string literals (e.g. a path it runs), followed
+ through the plugins those use. Launch checks gate them along with the diamond.
+
  Command line (MACROSS' pyScan_ runs it isolated: python -I -B pyscan.py FILE...):
-     prints {"results":[{"protect":0|1,"why":[...]}, ...]} in the order given
+     prints {"results":[{"protect":0|1,"why":[...],"plugins":[...]}, ...]} in the order given
  From python:
      protect,why = scan(path)
+     used = plugins(path)
 
  Edit SAFE_MODULES to allow more imports. Every change here changes what unapproved
  code may do, so treat this file like the approval list itself.
@@ -22,9 +28,10 @@
 
 import ast
 import json
+import re
 import sys
 import tokenize
-from os import listdir, path
+from os import listdir, path, walk
 
 
 ## Modules an unapproved diamond may import (top-level name). Anything else (subprocess,
@@ -346,32 +353,116 @@ def scan(script: str):
     return (1 if why else 0), why
 
 
-def gate(script: str) -> dict:
-    """ Launch check for python's valkyrie() (macross._aprGate): hash the file, compare it to
- the 'apr' list in the MACROSS environment (MACONF), and scan it if it isn't approved. Run
- from the command line (--gate) so the calling diamond can't interfere with it. """
+## corefuncs\plugins (next to this file's corefuncs\pycross folder)
+PLUGIN_DIR = path.join(path.dirname(path.dirname(path.abspath(__file__))), 'plugins')
+
+
+def _plugin_files() -> list:
+    """ Every .py file under the plugins folder (full paths) """
+    out = []
+    for root, dirs, files in walk(PLUGIN_DIR):
+        dirs[:] = [d for d in dirs if d != '__pycache__']
+        out.extend(path.join(root, f) for f in files if f.lower().endswith('.py'))
+    return sorted(out)
+
+
+def _uses(tree, files: list) -> set:
+    """ Plugin files one parsed script refers to: imports of a module or package in the
+ plugins folder, and string literals that end in a plugin's file name """
+    found = set()
+    top = {}        ## 'pdfdecoder' / 'mypkg' (lower case) -> files
+    leaf = {}       ## 'pdfdecoder.py' (lower case) -> files
+    for f in files:
+        rel = path.relpath(f, PLUGIN_DIR)
+        parts = re.split(r'[\\/]', rel)
+        key = parts[0][:-3] if len(parts) == 1 else parts[0]
+        top.setdefault(key.lower(), []).append(f)
+        leaf.setdefault(parts[-1].lower(), []).append(f)
+    for n in ast.walk(tree):
+        mods = []
+        if isinstance(n, ast.Import):
+            mods = [a.name for a in n.names]
+        elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+            mods = [n.module]
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and '.py' in n.value.lower():
+            found.update(leaf.get(re.split(r'[\\/]', n.value.strip())[-1].lower(), ()))
+        for m in mods:
+            found.update(top.get(m.split('.')[0].lower(), ()))
+    return found
+
+
+def plugins(script: str) -> list:
+    """ The plugin files a script uses, directly or through other plugins (full paths) """
+    if not path.isdir(PLUGIN_DIR):
+        return []
+    files = _plugin_files()
+    me = path.normcase(path.abspath(script))
+    seen = {}
+    todo = [script]
+    while todo:
+        s = todo.pop()
+        try:
+            with tokenize.open(s) as f:
+                tree = ast.parse(f.read(), filename=s)
+        except (OSError, SyntaxError, ValueError, UnicodeDecodeError, LookupError):
+            continue        ## (an unreadable plugin is still listed, and fails its own scan)
+        for u in _uses(tree, files):
+            k = path.normcase(u)
+            if k != me and k not in seen:
+                seen[k] = u
+                todo.append(u)
+    return sorted(seen.values())
+
+
+def _approved(key: str) -> set:
+    """ The SHA256s in an approval list ('apr' or 'apl') in the MACROSS environment (MACONF) """
     from base64 import b64decode
-    from hashlib import sha256
     from os import environ
-    try:
-        with open(script, 'rb') as f:
-            sha = sha256(f.read()).hexdigest().upper()
-    except OSError as e:
-        return {'run': False, 'approved': False, 'sha256': None, 'why': [f"could not be read: {e}"]}
     ok = set()
     for d in environ.get('MACONF', '').split(';'):
         k, _, v = d.partition('::')
-        if k == 'apr' and v:
+        if k == key and v:
             try:
                 txt = b64decode(v).decode('utf-8')
             except (ValueError, UnicodeDecodeError):
                 txt = ''
             for pair in txt.split(','):
-                ok.add(pair.partition(':')[2].strip().upper())
-    if sha in ok:
-        return {'run': True, 'approved': True, 'sha256': sha, 'why': []}
+                h = pair.partition(':')[2].strip().upper()
+                if h:
+                    ok.add(h)
+    return ok
+
+
+def _sha(file: str):
+    from hashlib import sha256
+    try:
+        with open(file, 'rb') as f:
+            return sha256(f.read()).hexdigest().upper()
+    except OSError:
+        return None
+
+
+def gate(script: str) -> dict:
+    """ Launch check for python's valkyrie() (macross._aprGate): hash the file, compare it to
+ the 'apr' list in the MACROSS environment (MACONF), and scan it if it isn't approved. The
+ plugins it uses are checked against 'apl' the same way: 'plugins' lists the unapproved
+ ones ({file, sha256, protect, why}). Run from the command line (--gate) so the calling
+ diamond can't interfere with it. """
+    sha = _sha(script)
+    if not sha:
+        return {'run': False, 'approved': False, 'sha256': None, 'why': ['could not be read'], 'plugins': []}
+    plg = []
+    okp = _approved('apl')
+    for f in plugins(script):
+        h = _sha(f)
+        if h and h in okp:
+            continue
+        pr, why = scan(f) if h else (1, ['could not be read'])
+        plg.append({'file': f, 'sha256': h, 'protect': pr, 'why': why})
+    if sha in _approved('apr'):
+        return {'run': True, 'approved': True, 'sha256': sha, 'why': [], 'plugins': plg}
     pr, why = scan(script)
-    return {'run': not pr, 'approved': False, 'sha256': sha, 'why': why}
+    return {'run': not pr, 'approved': False, 'sha256': sha, 'why': why, 'plugins': plg}
 
 
 if __name__ == '__main__':
@@ -379,7 +470,7 @@ if __name__ == '__main__':
         try:
             sys.stdout.write(json.dumps(gate(sys.argv[2])))
         except Exception as e:      ## fail closed
-            sys.stdout.write(json.dumps({'run': False, 'approved': False, 'sha256': None, 'why': [f"pyscan error: {e}"]}))
+            sys.stdout.write(json.dumps({'run': False, 'approved': False, 'sha256': None, 'why': [f"pyscan error: {e}"], 'plugins': []}))
         sys.exit(0)
     out = []
     for p in sys.argv[1:]:
@@ -387,5 +478,9 @@ if __name__ == '__main__':
             pr, why = scan(p)
         except Exception as e:      ## never crash the menu; fail closed
             pr, why = 1, [f"pyscan error: {e}"]
-        out.append({'protect': pr, 'why': why})
+        try:
+            used = plugins(p)
+        except Exception:
+            used = []
+        out.append({'protect': pr, 'why': why, 'plugins': used})
     sys.stdout.write(json.dumps({'results': out}))
