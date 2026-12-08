@@ -26,13 +26,14 @@
 
 ### START COPY
 param(
-    $pythonsrc=$null,
-    $spiritia=$null
+    $spiritia,
+    $pythonsrc=$null
 )
 if( $pythonsrc ){
     $Global:CALLER = $pythonsrc
-    foreach( $core in (Get-ChildItem "$(($env:TEMPENV -Split ';')[0])\corefuncs\*.ps1" |
-    Where-Object{$_.Name -ne 'configurations.ps1'})){ . $core.fullname }
+    $cores = "$(($env:TEMPENV -Split ';')[0])\corefuncs"
+    . "$cores\site.ps1"
+    foreach($core in $dyrl_SITE.Order.keys){ . "$cores\$core" }
     spaceFold
 }
 ## END COPY
@@ -312,7 +313,7 @@ if(-not $OT_MODEL){ Return }
 
 ## Data handed over by another diamond (or via -o) can be attached to prompts
 $OT_CONTEXT = $null
-$handoff = if($deculture){ $deculture }elseif($PROTOCULTURE){ $PROTOCULTURE }else{ $null }
+$handoff = if($spiritia){ $spiritia }elseif($PROTOCULTURE){ $PROTOCULTURE }else{ $null }
 if($handoff){
     $show = "$handoff"; if($show.Length -gt 200){ $show = $show.Substring(0,200) + '...' }
     w "`n $(if($CALLER){ "$CALLER" }else{ 'MACROSS' }) passed this value:" g
