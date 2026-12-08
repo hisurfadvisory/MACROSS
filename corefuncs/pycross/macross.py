@@ -7,13 +7,13 @@
 
     param(
         $spiritia,
-        $pythonsrc
+        $pythonsrc=$null
     )
     if( $pythonsrc ){
         $Global:CALLER = $pythonsrc
         $cores = "$(($env:TEMPENV -Split ';')[0])\corefuncs"
         . "$cores\site.ps1"
-        foreach($core in $dyrl_SITE.Order){ . "$cores\$($core[0])" }
+        foreach($core in $dyrl_SITE.Order.keys){ . "$cores\$core" }
         spaceFold
     }
 
@@ -22,11 +22,11 @@
     so that the powershell script will have all the resources it might require.
 
     Additionally, to aid in sharing query results back and forth between powershell and
-    python, the pynet folder contains a subfolder called 'gbio'. MACROSS powershell
+    python, the pycross folder contains a subfolder called 'gbio'. MACROSS powershell
     scripts can write their outputs into this directory, using *.vf1 files, whenever they
-    get called from python (there is a built-in powershell utility called "pyCross" specifically
-    to do this). These are plaintext json files that facilitate sharing data between python
-    and powershell.
+    get called from python (powershell diamonds answer with "valkyrie -p <results> -r", the
+    same as macross.valkyrie(response=True)). These are plaintext json files that
+    facilitate sharing data between python and powershell.
 
     When using the macross.valkyrie() function, your investigation value gets written to the
     file PROTOCULTURE.vf1; the diamond you call with valkyrie will read the PROTOCULTURE value from
@@ -324,8 +324,8 @@ if GBIO:
 ## powershell and python require different methods
 if sc_file:
     try:
-        ## This checks for values in the temp file written by the valkyrie function (python)
-        ## or the pyNet function (powershell) for sharing data between the two. Format:
+        ## This checks for values in the temp file written by the valkyrie function
+        ## (python or powershell) for sharing data between the two. Format:
         ##      {"caller": <requesting diamond>, "target": <value to process>,
         ##       "result": "WAITING" | <response>}
         with open(sc_file) as tmp:
@@ -1266,7 +1266,7 @@ def valkyrie(Diamond:str=None,Caller:str=None,Protoculture:any=None,Spiritia:any
         with open(pf,"w") as o:
             o.write(dumps(sc))
 
-    # Read an existing PROTOCULTURE.vf1 file. Both powershell (pyNet) and python write the
+    # Read an existing PROTOCULTURE.vf1 file. Both powershell and python valkyrie write the
     # same layout: "target" is the value to process, "result" is "WAITING" until the called
     # diamond writes its response there.
     def readProto_(pf=sc_file) -> dict:
@@ -1290,7 +1290,7 @@ def valkyrie(Diamond:str=None,Caller:str=None,Protoculture:any=None,Spiritia:any
     elif CALLER:
         use_caller = CALLER
     elif Protoculture:
-        errLog("ERROR","skynet.valkyrie",vemsg)
+        errLog("ERROR","MACROSS.valkyrie",vemsg)
         raise ValueError(vemsg)
         return
 
@@ -1301,7 +1301,9 @@ def valkyrie(Diamond:str=None,Caller:str=None,Protoculture:any=None,Spiritia:any
         else:
             return False
 
-    elif Protoculture and ispath(sc_file,p='file'):
+    ## Writing a response (no Diamond): a Diamond to call always launches, even if an old
+    ## PROTOCULTURE.vf1 is still there
+    elif Protoculture and not Diamond and ispath(sc_file,p="file"):
         protoculture = readProto_(sc_file)
         c = protoculture["caller"]
         ## Give priority to existing Caller value if different from the ID in the .vf1 file
