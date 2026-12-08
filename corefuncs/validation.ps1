@@ -947,14 +947,14 @@ function valkyrie(){   #mp
 
 
 
-function findDF($v,$l,[switch]$e,$m=$null){   #mp
+function findDF($v,$l,[switch]$e,$m=$null,$r){   #mp
     <#
     ||shorthelp||
     Search MACROSS diamonds by their .valtype attributes. Use -l to specify
     language, and -e to match exact .valtypes
     Usage:
         findDF [-v VALTYPE1,VALTYPE2...] [-l LANGUAGE] [-e FORCE_EXACT_MATCH]
-    [-m number of parameters]
+    [-m number of parameters] [-r RESPONSE_TYPE]
 
     ||longhelp||
     When you need to use the "valkyrie" function to pass values into other scripts, you can find
@@ -970,13 +970,15 @@ function findDF($v,$l,[switch]$e,$m=$null){   #mp
     1, it can accept params other than -spiritia, so you should call it directly instead of using
     valkyrie, which can only ever pass a single -spiritia param).
 
+    Using -r lets you filter on a single response type (json, xlsx, etc.)
+
     Any diamonds matching your request get added to the response list, that returns to your script.
     You can use that list to automatically query other diamonds via the "valkyrie" function.
 
     ||examples||
-    Ask for any scripts that process usernames, including EDR APIs:
+    Ask for any scripts that process usernames, including EDR APIs, that respond with a hashtable:
 
-        findDF 'user, edr'
+        findDF 'user, edr' -r hashtable
 
     Ask only for python scripts with .valtype that equals "firewall api" or "url lookup":
 
@@ -987,45 +989,46 @@ function findDF($v,$l,[switch]$e,$m=$null){   #mp
 
     #>
     function ce_($1,$2){
-        if($1 -eq $null){ $q = $true}
+        if(-not $1){ $q = $true}
         elseif($1 -eq $2){$q = $true }
         else{$q=$false}
         Return $q
     }
     $t = mkList
-    $v = ($v -replace ', ',',') -Split ','
+    $v = $v -Split ','
     $c = 0
     foreach($vv in $v){
+        $vv = $vv.Trim()
         foreach($nm in $dyrl_LATTS.keys){
+            $hmatch = $false
             $lnm = $dyrl_LATTS.$nm
             $max = ce_ $m $lnm.evalmax
             if($max){
+                $rtype = $lnm.rtype
                 if($e -and $l){
-                    if($lnm.valtype -eq "$vv" -and $lnm.lang -eq "$l"){
-                        $t.Add($nm) | Out-Null
-                        $c++
-                    }
+                    if($lnm.valtype -eq "$vv" -and $lnm.lang -eq "$l"){ $hmatch = $true }
                 }
                 elseif($e){
-                    if($lnm.valtype -eq "$vv"){
-                        $t.Add($nm) | Out-Null
-                        $c++
-                    }
+                    if($lnm.valtype -eq "$vv"){ $hmatch = $true }
                 }
                 elseif($l){
-                    if($lnm.lang -eq "$l" -and $lnm.valtype -Like "*$vv*"){
+                    if($lnm.lang -eq "$l" -and $lnm.valtype -Like "*$vv*"){ $hmatch = $true }
+                }
+                elseif($lnm.valtype -Like "*$vv*"){
+                    $hmatch = $true
+                }
+                if($hmatch){
+                    if(($r -and $rtype -eq $r) -or -not $r){
                         $t.Add($nm) | Out-Null
                         $c++
                     }
-                }
-                elseif($lnm.valtype -Like "*$vv*"){
-                    $t.Add($nm) | Out-Null
-                    $c++
                 }
             }
         }
     }
-    Return $($t.toArray() | Sort -U)
+
+    if($c){ ,@($t.toArray() | Sort -U) }
+    else { Return $null }
 }
 
 
