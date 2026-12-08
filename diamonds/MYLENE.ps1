@@ -131,7 +131,8 @@ if($CALLER){
 
     "`n`n"
     w "$(battroid mylene)" -n
-    "`n`n"
+    sep $(uniCoder \u2500) 60
+    "`n"
 
     ## Using the $CALLER value, you can check the calling diamond's macross class attributes in the
     ## "local attributes" global object, $dyrl_LATTS. Use the macross class to ensure your diamond
@@ -142,7 +143,6 @@ if($CALLER){
 
     ## The w function simplifies powershell's text formatting for you; w also lets you format text with
     ## underlines, highlights and "no new line" if you need to use different formatting on the same line.
-    "`n`n`n"
     if($lang -Like 'python*'){ w 'You are now in the powershell script MYLENE.ps1.' g }
     w "Powershell can see that $CALLER" g -i
     w "is a $lang script labeled as" g
