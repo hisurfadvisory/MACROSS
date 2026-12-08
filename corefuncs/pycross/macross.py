@@ -7,13 +7,13 @@
 
     param(
         $spiritia,
-        $pythonsrc=$null
+        $pythonsrc
     )
     if( $pythonsrc ){
         $Global:CALLER = $pythonsrc
         $cores = "$(($env:TEMPENV -Split ';')[0])\corefuncs"
         . "$cores\site.ps1"
-        foreach($core in $dyrl_SITE.Order.keys){ . "$cores\$core" }
+        foreach($core in $dyrl_SITE.Order){ . "$cores\$($core[0])" }
         spaceFold
     }
 
@@ -1122,8 +1122,9 @@ def _aprStrict() -> bool:
 def _aprGate(diamond: str, fullpath: str) -> bool:
     """ Approval check for a python diamond launched with valkyrie() (the MACROSS menu uses
  powershell's aprGate_). An unapproved diamond (not in the config's 'apr' list) is refused
- if pyscan finds it can reach protected functions such as kawamori. pyscan runs in its own
- isolated python process, so the calling diamond can't interfere with the check. """
+ if pyscan finds it can reach protected functions such as kawamori. The plugins it uses
+ (corefuncs/plugins, approved in 'apl') are checked the same way (_aplGate). pyscan runs in
+ its own isolated python process, so the calling diamond can't interfere with the check. """
     here = path.dirname(path.abspath(__file__))
     scanner = path.join(here,"pyscan.py")
     ## The checker files must match the hashes pinned in the signed validation.ps1 (powershell
@@ -1157,12 +1158,12 @@ def _aprGate(diamond: str, fullpath: str) -> bool:
     x = f"sha256={g.get('sha256')}\tfile={fullpath}"
     if g.get("approved"):
         errLog("INFO","MACROSS.diamondAudit",f"Approved python diamond {diamond} launched by {USR} (valkyrie)",x)
-        return True
+        return _aplGate(diamond,g.get("plugins") or [],strict)
     if not g.get("run") and not strict:
         why = [str(y) for y in (g.get("why") or [])]
         errLog("WARN","MACROSS.diamondAudit",f"Unapproved python diamond {diamond} launched by {USR} "
                f"(valkyrie; can reach protected functions; strict mode off)",x,"why=" + "; ".join(why))
-        return True
+        return _aplGate(diamond,g.get("plugins") or [],strict)
     if not g.get("run"):
         why = [str(y) for y in (g.get("why") or [])]
         errLog("WARN","MACROSS.diamondAudit",f"BLOCKED unapproved python diamond {diamond} for {USR} (valkyrie)",
@@ -1172,6 +1173,33 @@ def _aprGate(diamond: str, fullpath: str) -> bool:
             w(f"   {y}","y")
         return False
     errLog("WARN","MACROSS.diamondAudit",f"Unapproved python diamond {diamond} launched by {USR} (valkyrie; no protected functions found)",x)
+    return _aplGate(diamond,g.get("plugins") or [],strict)
+
+
+def _aplGate(diamond: str, plg: list, strict: bool) -> bool:
+    """ The unapproved plugins a diamond uses, from pyscan's gate ({file, sha256, protect, why};
+ approved ones aren't listed). Any that can reach protected functions blocks the launch in
+ strict mode (like powershell's aplGate_); the others are logged. """
+    bad = []
+    for p in plg:
+        f = str(p.get("file"))
+        nm = path.basename(f)
+        x = f"sha256={p.get('sha256')}\tfile={f}"
+        why = [str(y) for y in (p.get("why") or [])]
+        if not p.get("protect"):
+            errLog("WARN","MACROSS.pluginAudit",f"Unapproved python plugin {nm} used by {diamond} for {USR} (valkyrie; no protected functions found)",x)
+        elif not strict:
+            errLog("WARN","MACROSS.pluginAudit",f"Unapproved python plugin {nm} used by {diamond} for {USR} "
+                   f"(valkyrie; can reach protected functions; strict mode off)",x,"why=" + "; ".join(why))
+        else:
+            errLog("WARN","MACROSS.pluginAudit",f"BLOCKED unapproved python plugin {nm} used by {diamond} for {USR} (valkyrie)",
+                   x,"why=" + "; ".join(why))
+            bad.append((nm,why))
+    if bad:
+        w(f"\n {diamond} was not launched: it uses plugins that are not approved for accessing core functions. Notify the admin for approval. ","k","y")
+        for nm,why in bad[:5]:
+            w(f"   {nm}: {'; '.join(why[:2])}","y")
+        return False
     return True
 
 
