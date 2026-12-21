@@ -2340,48 +2340,98 @@ function decodeDoc($filepath,[switch]$nosave,$outfile=$null,[switch]$images){   
 function restCall(){   #mp
     <#
     ||shorthelp||
-    Send a REST request and get the parsed JSON back. Handles TLS 1.2, UTF-8, retries and
-    token refresh so your diamonds don't have to.
+    Send a REST request and get the parsed JSON back. This is MACROSS's one function for API
+    calls: it handles TLS 1.2, UTF-8, retries, token refresh, and keeping your secrets out of
+    Windows/PowerShell logs.
     Usage:
-        restCall -uri URL [-method GET|POST|...] [-body OBJECT_OR_JSON] [-headers HASHTABLE]
-            [-auth SCRIPTBLOCK [-authCtx OBJECT]] [-timeout SECONDS] [-retry N]
-            [-errPath PATHS] [-raw]
+        restCall -uri URL [-method GET|POST|...] [-body OBJECT_OR_JSON | -form HASHTABLE_OR_STRING]
+            [-headers HASHTABLE] [-auth SCRIPTBLOCK [-authCtx OBJECT]] [-mori KEY_NAME | -lori KEY_NAME]
+            [-basic] [-timeout SECONDS] [-retry N] [-errPath PATHS] [-raw]
+            [-curl] [-k] [-agent USER_AGENT] [-proxy URL|none]
 
     ||longhelp||
     Sends a REST request and returns the parsed JSON (or the response text with -raw). It
     handles the things every API diamond needs:
         -TLS 1.2 on PowerShell 5.1
         -UTF-8 request and response bodies (5.1 mangles non-ASCII text otherwise)
-        -retries with backoff on 429/5xx or no response, honoring the server's Retry-After
+        -retries with backoff on 429/5xx or no response
         -one error format on PowerShell 5.1 and 7
+        -kawamori keys inserted where the API needs them, without the key showing up in
+         process-creation logs (4688/Sysmon) or PowerShell module logging (4103)
 
     -body can be a hashtable/object (converted to JSON) or a string that's already JSON.
+    -form sends x-www-form-urlencoded data instead: a hashtable, or a ready string.
 
     -auth is a scriptblock that returns a hashtable of headers. It runs before every attempt
     as  & $auth $force $authCtx  . If the server answers 401, it runs once more with
     $force = $true (so a session token can be refreshed) and the request is retried. Keep any
     token cache in the -authCtx hashtable, not in $Script: variables (diamonds are dot-sourced).
 
+    -mori (shared key) / -lori (local key) name a kawamori key; restCall decrypts it at the
+    last moment and puts it wherever you wrote the placeholder {{mori}}: in the uri (url-encoded),
+    a header value, the -body (escaped for JSON) or the -form (url-encoded). With -basic, the
+    key must hold 'username:password' and is sent as an http Basic login.
+
     -errPath lists jsonPath strings to try for the error text in a failed response's body.
     The default tries 'error.message','error','message','detail'.
 
     -retry also applies to timeouts, so send -retry 0 for long or expensive calls.
 
+    -agent sets the user-agent (default "MACROSS <version>"). -proxy sets a proxy URL, or 'none'
+    to connect directly; by default the Windows proxy settings are used.
+
+    -k skips TLS certificate checks. Only use it for a known host with a self-signed certificate:
+    anyone in the middle can read your credentials! The better fix is installing your private CA
+    in the Windows trust store.
+
     Failures throw an exception whose .Data['status'] is the HTTP code (0 = no response), and
     are logged with errLog as METHOD + scheme://host/path only: headers, bodies and query
     strings (which can hold keys) are never logged.
 
-    Private CAs: install the CA in the Windows trust store. restCall never skips certificate
-    checks. Proxies come from the system settings, like any Invoke-WebRequest.
+    HOW REQUESTS ARE SENT
+    restCall picks one of two transports for you:
+        -Invoke-WebRequest (in PowerShell) by default.
+        -curl.exe, through quietCurl, when you send -mori, -lori, -basic or -curl (and on
+         PowerShell 5.1, -k or -proxy none, which 5.1 can only do for the whole session).
+    Both return the same results and throw the same errors. The curl transport doesn't follow 
+    redirects (3xx is an error), and doesn't read Retry-After (it backs off 2, 4, 8... seconds 
+    instead).
+
+    KEEPING SECRETS OUT OF LOGS
+    With PowerShell module logging on (event 4103), every PARAMETER of a PowerShell command is
+    recorded, and anything on curl's command line is recorded by process-creation logs. Tested:
+        -SAFE: a secret in a -headers value or a value returned by -auth (logged only as
+         "System.Collections.Hashtable"), and anything sent with -mori/-lori.
+        -LOGGED: a plaintext secret in -uri or -body (the body is logged even as bytes), and any
+         secret you pass through a cmdlet yourself: ConvertTo-Json, ConvertFrom-Json, Write-Output,
+         Select-String, ConvertTo-SecureString -AsPlainText...
+    So: tokens go in headers (directly or from -auth); secrets that must go in the uri or body
+    go in as {{mori}} with -mori/-lori. Login/token endpoints send the token back in the
+    response, and parsing that response with ConvertFrom-Json (which restCall does unless you
+    send -raw) logs it: use -raw and pull the token out with [regex] (see the example).
 
     ||examples||
     Plain GET:
         $tags = restCall "http://10.0.0.5:11434/api/tags"
 
-    Bearer token from kawamori, cached in a hashtable:
+    API key header (safe with the default transport, because it's in a header):
         $V = @{ key = 'virustotal-Ab3dE9xQ2mPz' }
         $auth = { param($force,$c) if($force -or -not $c.tok){ $c.tok = kawamori $c.key }; @{ 'x-apikey' = $c.tok } }
         $r = restCall "https://www.virustotal.com/api/v3/files/$hash" -auth $auth -authCtx $V
+
+    Same thing, letting restCall read the key:
+        $r = restCall "https://www.virustotal.com/api/v3/files/$hash" -mori 'virustotal-Ab3dE9xQ2mPz' -headers @{ 'x-apikey' = '{{mori}}' }
+
+    API key in the query string:
+        $r = restCall "https://api.example.com/v1/lookup?apikey={{mori}}&ip=$ip" -mori 'example-key'
+
+    Login form; the session token is pulled out of the raw reply without a cmdlet:
+        $s = restCall "$base/login" -method POST -mori 'svc-acct' -form @{ user = 'svc_soc'; password = '{{mori}}' } -raw
+        $tok = [regex]::Match($s,'"token"\s*:\s*"([^"]+)"').Groups[1].Value
+        $r = restCall "$base/alerts" -headers @{ Authorization = "Bearer $tok" }
+
+    Basic login (the key holds 'username:password'):
+        $r = restCall "$base/api/status" -mori 'svc-basic' -basic
 
     Catching an error:
         try{ $r = restCall $uri -method POST -body @{ q = $PROTOCULTURE } }
@@ -2397,20 +2447,64 @@ function restCall(){   #mp
         [int]$timeout = 30,
         [int]$retry = 2,
         [string[]]$errPath = @('error.message','error','message','detail'),
-        [switch]$raw
+        [switch]$raw,
+        [string]$mori,                  ## shared kawamori key for {{mori}} (curl transport)
+        [string]$lori,                  ## local kawamori key for {{mori}} (curl transport)
+        [switch]$basic,                 ## key holds 'user:pass' for an http Basic login (curl transport)
+        $form = $null,                  ## x-www-form-urlencoded body: hashtable or string
+        [switch]$curl,                  ## always use the curl transport
+        [switch]$k,                     ## skip TLS certificate checks
+        [string]$agent = "MACROSS $dyrl_VERSION",
+        [string]$proxy                  ## proxy URL, 'none', or empty for the Windows settings
     )
-    if($PSVersionTable.PSEdition -ne 'Core'){
+    $ps7 = ($PSVersionTable.PSEdition -eq 'Core')
+    if(-not $ps7){
         [Net.ServicePointManager]::SecurityProtocol =
             [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     }
     $u = [Uri]$uri
     $where = "$($method.ToUpper()) $($u.Scheme)://$($u.Authority)$($u.AbsolutePath)"  ## no query string: it can hold keys
+    function rcFail_($code,$msg){
+        $ex = New-Object Exception("$where -> ${code}: $msg")
+        $ex.Data['status'] = 0
+        $ex
+    }
+    if($null -ne $body -and $null -ne $form){
+        $ex = rcFail_ 'bad call' 'send -body or -form, not both'; throw $ex
+    }
+    if(-not ($mori -or $lori)){
+        $phSeen = $uri.Contains('{{mori}}')
+        foreach($hv in $headers.Values){ if("$hv".Contains('{{mori}}')){ $phSeen = $true } }
+        if($phSeen -or $basic){ $ex = rcFail_ 'bad call' '{{mori}} or -basic needs -mori or -lori'; throw $ex }
+    }
 
-    $p = @{ Uri = $uri; Method = $method; TimeoutSec = $timeout; UseBasicParsing = $true; ErrorAction = 'Stop' }
-    if($null -ne $body){
-        if($body -is [string]){ $j = $body }else{ $j = ConvertTo-Json -InputObject $body -Depth 20 -Compress }
-        $p.Body = [Text.Encoding]::UTF8.GetBytes($j)
-        $p.ContentType = 'application/json; charset=utf-8'
+    $useCurl = ($curl -or $mori -or $lori -or $basic -or
+        (-not $ps7 -and ($k -or $proxy -eq 'none')))
+
+    if($useCurl){
+        $q = @{ uri = $uri; x = $method; status = $true; placeholderOnly = $true; timeout = $timeout; agent = $agent }
+        if($lori){ $q.lori = $lori }elseif($mori){ $q.mori = $mori }
+        if($basic){ $q.p = $true }
+        if($k){ $q.k = $true }
+        if($proxy){ $q.proxy = $proxy }
+        if($null -ne $body){ $q.json = $body }
+        elseif($null -ne $form){ $q.data = $form }
+    }
+    else{
+        $p = @{ Uri = $uri; Method = $method; TimeoutSec = $timeout; UseBasicParsing = $true; ErrorAction = 'Stop' }
+        if($agent){ $p.UserAgent = $agent }
+        if($k){ $p.SkipCertificateCheck = $true }      ## (PS 7 only; 5.1 uses curl for -k)
+        if($proxy -eq 'none'){ $p.NoProxy = $true }    ## (PS 7 only)
+        elseif($proxy){ $p.Proxy = $proxy; $p.ProxyUseDefaultCredentials = $true }
+        if($null -ne $body){
+            if($body -is [string]){ $j = $body }else{ $j = ConvertTo-Json -InputObject $body -Depth 20 -Compress }
+            $p.Body = [Text.Encoding]::UTF8.GetBytes($j)
+            $p.ContentType = 'application/json; charset=utf-8'
+        }
+        elseif($null -ne $form){
+            $p.Body = $form     ## a hashtable is form-encoded by Invoke-WebRequest
+            $p.ContentType = 'application/x-www-form-urlencoded'
+        }
     }
 
     $force = $false; $reauthed = $false; $tries = 0
@@ -2420,58 +2514,395 @@ function restCall(){   #mp
             $h = @{} + $headers
             if($auth){
                 $a = & $auth $force $authCtx
-                if($a){ foreach($k in $a.Keys){ $h[$k] = $a[$k] } }
+                if($a){ foreach($hk in $a.Keys){ $h[$hk] = $a[$hk] } }
             }
             $force = $false
-            $p.Headers = $h
-            try{
-                $r = Invoke-WebRequest @p
-                $txt = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray())
-                if($raw -or -not $txt.Trim()){ Return $txt }
-                Return ($txt | ConvertFrom-Json)
-            }
-            catch{
-                $code = 0
-                $resp = $_.Exception.Response
-                if($resp){ try{ $code = [int]$resp.StatusCode }catch{} }
-                $msg = $_.Exception.Message
-                if($_.ErrorDetails -and $_.ErrorDetails.Message){
-                    $msg = $_.ErrorDetails.Message
-                    try{
-                        $ej = $msg | ConvertFrom-Json
-                        foreach($ep in $errPath){
-                            $v = jsonPath $ej $ep
-                            if($v -is [string] -and $v){ $msg = $v; Break }
-                        }
-                    }catch{}
+            $code = 0; $txt = $null; $msg = ''; $ra = $null; $ok = $false
+
+            if($useCurl){
+                $q.headers = $h
+                $res = quietCurl @q
+                if(-not $res){
+                    $ex = rcFail_ 'not sent' 'quietCurl refused the request (reason in the MACROSS log)'
+                    throw $ex
                 }
-
-                ## 401: let the auth scriptblock refresh its token once
-                if($code -eq 401 -and $auth -and -not $reauthed){ $reauthed = $true; $force = $true; Continue }
-
-                ## 429 / 5xx / no response: back off and retry
-                if(($code -eq 0 -or $code -eq 429 -or $code -ge 500) -and $tries -lt $retry){
-                    $tries++
-                    $wait = [math]::Min(30, [math]::Pow(2, $tries))
-                    $ra = $null
+                $code = [int]$res.status
+                $txt = [string]$res.body
+                if($res.error){ $msg = $res.error }
+                elseif($code -ge 200 -and $code -lt 300){ $ok = $true }
+                elseif($code -ge 300 -and $code -lt 400){ $msg = "redirect ($code); the curl transport doesn't follow redirects" }
+                else{ $msg = $txt }
+            }
+            else{
+                $p.Headers = $h
+                try{
+                    $r = Invoke-WebRequest @p
+                    $txt = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray())
+                    $ok = $true
+                }
+                catch{
+                    $resp = $_.Exception.Response
+                    if($resp){ try{ $code = [int]$resp.StatusCode }catch{} }
+                    $msg = $_.Exception.Message
+                    if($_.ErrorDetails -and $_.ErrorDetails.Message){ $msg = $_.ErrorDetails.Message }
                     try{
                         if($resp.Headers.RetryAfter){ $ra = $resp.Headers.RetryAfter.Delta.TotalSeconds }   ## PS 7
                         else{ $ra = $resp.Headers['Retry-After'] }                                         ## PS 5.1
                     }catch{}
-                    if("$ra" -match '^\d+(\.\d+)?$'){ $wait = [math]::Min(60, [double]"$ra") }
-                    Start-Sleep -Milliseconds ([int]($wait * 1000))
-                    Continue
                 }
-
-                $c = if($code){ "$code" }else{ 'no response' }
-                errLog 'WARN' "restCall: $where -> $c" "$msg"
-                $ex = New-Object Exception("$where -> ${c}: $msg")
-                $ex.Data['status'] = $code
-                throw $ex
             }
+
+            if($ok){
+                if($raw -or -not $txt.Trim()){ Return $txt }
+                Return ($txt | ConvertFrom-Json)
+            }
+
+            ## Error text: try the JSON paths, else keep it short (could be a whole html page)
+            if("$msg".TrimStart().StartsWith('{')){
+                try{
+                    $ej = $msg | ConvertFrom-Json
+                    foreach($ep in $errPath){
+                        $v = jsonPath $ej $ep
+                        if($v -is [string] -and $v){ $msg = $v; Break }
+                    }
+                }catch{}
+            }
+            $msg = "$msg".Trim()
+            if($msg.Length -gt 300){ $msg = $msg.Substring(0,300) + '...' }
+
+            ## 401: let the auth scriptblock refresh its token once
+            if($code -eq 401 -and $auth -and -not $reauthed){ $reauthed = $true; $force = $true; Continue }
+
+            ## 429 / 5xx / no response: back off and retry
+            if(($code -eq 0 -or $code -eq 429 -or $code -ge 500) -and $tries -lt $retry){
+                $tries++
+                $wait = [math]::Min(30, [math]::Pow(2, $tries))
+                if("$ra" -match '^\d+(\.\d+)?$'){ $wait = [math]::Min(60, [double]"$ra") }
+                Start-Sleep -Milliseconds ([int]($wait * 1000))
+                Continue
+            }
+
+            $c = if($code){ "$code" }else{ 'no response' }
+            errLog 'WARN' "restCall: $where -> $c" "$msg"
+            $ex = New-Object Exception("$where -> ${c}: $msg")
+            $ex.Data['status'] = $code
+            throw $ex
         }
     }
     finally{ $ProgressPreference = $pp }
+}
+
+function quietCurl(){   #mp
+    <#
+    ||shorthelp||
+    The curl transport behind restCall. Use restCall for API calls; it calls this for you.
+    quietCurl -u URI_STRING [-x METHOD] [-m SHARED_KAWAMORI_KEY_NAME | -l LOCAL_KAWAMORI_KEY_NAME]
+        [-h HTTP_HEADERS_HASHTABLE] [-d FORM_DATA | -j JSON | -f PATH_TO_DATA_FILE]
+        [-b] [-p] [-a USER_AGENT] [-k] [-s] [-t TIMEOUT_SECONDS] [-proxy URL|none]
+
+    ||longhelp||
+    *** restCall is MACROSS's API function. quietCurl is the low-level transport restCall uses
+    whenever you give it a kawamori key (-mori/-lori), -basic or -curl. You CAN call quietCurl
+    on its own (-f file uploads are only handled here), but you then handle retries, token refresh, 
+    JSON parsing and error text yourself; restCall does all of that and sends the same request 
+    through quietCurl. Diamonds should use restCall. ***
+
+    Standard curl requests can generate event logs (process creation, Sysmon, EDR) that contain
+    plaintext credentials, because everything on curl's command line gets logged. This function
+    decrypts your kawamori key in memory and hands EVERYTHING (url, method, headers, body, login,
+    proxy) to curl.exe through its standard input as a curl config (-K -). The only thing on
+    curl's command line is "--disable --silent --show-error -K -". The key only ever passes
+    through .NET methods, never a PowerShell command, so module logging (4103) can't record it.
+    Never print or log the results if the API echoes your token back.
+
+    Requires curl.exe (included with Windows 10 1803+ and Server 2019+; Server 2016 needs a copy
+    of curl.exe in the PATH). Constrained language mode blocks it.
+
+    -u  The uri to connect to. Use the placeholder {{mori}} where an API wants the key in
+        the query string; it is url-encoded for you, and stays off the command line.
+    -x  The method. Defaults to GET, or POST when you send -d, -j or -f.
+    -m  Name of a shared kawamori key to decrypt (-l for a local key).
+    -h  Hashtable of http headers. A header whose value is exactly your key name gets the
+        decrypted key (add -b to prefix it with "Bearer "); {{mori}} anywhere in a header
+        value is also replaced, e.g. @{Authorization = 'Token {{mori}}'}.
+    -d  Form data (application/x-www-form-urlencoded): either a ready string, or a hashtable
+        that gets url-encoded for you. In a string, {{mori}} is replaced with the url-encoded
+        key. In a hashtable, a value that is your key name (or contains {{mori}}) is replaced.
+    -j  JSON body: a JSON string, or any object/hashtable (converted for you). {{mori}} is
+        replaced with the key, escaped for JSON. Content-Type and Accept are set to
+        application/json unless your headers already set them.
+    -f  Send a file's contents as the body (sent as-is, binary safe).
+        -d, -j and -f are exclusive; only send one.
+    -p  Use curl's username:password login; your kawamori key must contain the login in
+        exactly that 'username:password' format.
+    -a  User-agent string; default is "MACROSS <version>".
+    -k  Skip TLS certificate checks. Only use this for a known host with a self-signed
+        certificate; it lets anyone in the middle read your credentials!
+    -s  Return a hashtable @{status = <http code>; body = <response text>; error = <text>}
+        for every outcome instead of just the response text. If curl couldn't get a response
+        at all, status is 0 and error says why (nothing is logged; that's up to you).
+    -t  Max seconds for the whole request (default 60).
+    -proxy  A proxy URL, or 'none' to connect directly. By default the Windows proxy settings
+        are used (curl.exe ignores them on its own). Proxies that ask for a login get your
+        Windows logon (curl's SSPI).
+    -placeholderOnly  Only replace {{mori}}, never a bare key name (restCall always sends this).
+
+    Without -s, you get the response text back, or $false if curl failed or the server
+    answered with an http error (400 or above); the reason is written to MACROSS's logs
+    (status code and the uri without its query string; never your key). Problems with the
+    request itself (missing key, no curl.exe, bad options) always return $false and are logged.
+
+    Note: if your -d string or -j JSON contains your key NAME instead of {{mori}}, every 
+    occurrence of that name is replaced with the raw key (no encoding). {{mori}} is safer
+    because it can't match other text in your data.
+
+    ||examples||
+    ## Preferred: the same requests through restCall (retries, parsed JSON, errors thrown)
+        $r = restCall $api_url -mori 'my_key_name' -headers @{Authorization = 'Bearer {{mori}}'}
+
+    ## Direct use: get results from an api using an auth header
+        $headers = @{Authorization = 'my_key_name'}
+        $results = quietCurl -u $api_url -m 'my_key_name' -h $headers -b
+
+    ## Direct use: upload a file, check the status yourself
+        $r = quietCurl -u $url -m 'my_key_name' -h @{'X-Api-Key' = '{{mori}}'} -f $path -s
+        if($r.status -eq 200){ $found = $r.body | ConvertFrom-Json }
+    #>
+    param(
+        [Parameter(Mandatory=$true)]
+        [string]$uri,                   ## The uri to connect to ({{mori}} = url-encoded key)
+        [string]$x,                     ## Method (default GET, or POST when sending a body)
+        [string]$mori,                  ## Name of your shared kawamori key
+        [string]$lori,                  ## Name of your local kawamori key
+        [switch]$b,                     ## Adds a 'Bearer' prefix to an auth header after decrypting your kawamori key
+        [switch]$p,                     ## Use curl's username:password login (the key holds 'user:pass')
+        [hashtable]$headers,            ## Dictionary of http headers
+        $data,                          ## Form data: string or hashtable (x-www-form-urlencoded)
+        $json,                          ## JSON body: string or object
+        [string]$file,                  ## filepath to read the body from
+        [string]$agent = "MACROSS $dyrl_VERSION",   ## User-agent
+        [switch]$k,                     ## Skip TLS certificate checks
+        [switch]$status,                ## Return @{status; body; error} for every outcome
+        [int]$timeout = 60,             ## Max seconds for the whole request
+        [string]$proxy,                 ## Proxy URL, 'none', or empty for the Windows settings
+        [switch]$placeholderOnly        ## Only replace {{mori}} (no bare key-name replacing)
+    )
+    ## Secrets must only ever touch .NET methods and string operators here, never a cmdlet or
+    ## function parameter: PowerShell module logging (event 4103) records parameter values.
+    $tag = 'MACROSS.quietCurl'
+    $ph = '{{mori}}'
+    $mark = 'MACROSS_QC_HTTP='
+    $logUri = $uri.Split('?')[0]
+    $body_n = 0
+    foreach($v in @($data,$json,$file)){ if($null -ne $v -and "$v" -ne ''){ $body_n++ } }
+    if($body_n -gt 1){
+        errLog ERROR $tag "Send only one of -data, -json or -file ($logUri)"
+        Return $false
+    }
+    $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select -First 1
+    if(-not $curl){
+        errLog ERROR $tag 'curl.exe was not found (Windows 10 1803+ and Server 2019+ include it; older systems need it in the PATH)'
+        Return $false
+    }
+
+    $sec = $null; $secUrl = $null; $secJson = $null; $in_use = $null
+    $sb = $null; $bytes = $null; $proc = $null
+    try{
+        if($lori){ $in_use = $lori; $sec = kawamori $lori -local }
+        elseif($mori){ $in_use = $mori; $sec = kawamori $mori }
+        if($in_use){
+            if(-not $sec){
+                errLog ERROR $tag "Failed to read kawamori key $in_use"
+                Return $false
+            }
+            $sec = [string]$sec
+            if($p -and -not $sec.Contains(':')){     ## curl would sit waiting for a typed password
+                errLog ERROR $tag "-p needs the kawamori key $in_use to hold 'username:password'"
+                Return $false
+            }
+            $secUrl = [uri]::EscapeDataString($sec)
+            $secJson = $sec.Replace('\','\\').Replace('"','\"').Replace("`r",'\r').Replace("`n",'\n').Replace("`t",'\t')
+        }
+        $legacy = ($sec -and -not $placeholderOnly)
+
+        if(-not $x){ if($body_n){ $x = 'POST' }else{ $x = 'GET' } }
+        $x = $x.ToUpper()
+
+        $u = $uri
+        if($sec -and $u.Contains($ph)){ $u = $u.Replace($ph,$secUrl) }
+
+        ## Config lines for curl: @(option, value); a $null value is a bare switch
+        $cfg = New-Object System.Collections.ArrayList
+        [void]$cfg.Add(@('url',$u))
+        if($x -eq 'HEAD'){ [void]$cfg.Add(@('head',$null)) }
+        else{ [void]$cfg.Add(@('request',$x)) }
+        if($agent){ [void]$cfg.Add(@('user-agent',$agent)) }
+        if($k){ [void]$cfg.Add(@('insecure',$null)) }
+        if($timeout -gt 0){
+            [void]$cfg.Add(@('max-time',"$timeout"))
+            [void]$cfg.Add(@('connect-timeout',"$([math]::Min(30,$timeout))"))
+        }
+        [void]$cfg.Add(@('write-out',"`n$mark%{http_code}"))
+
+        ## Proxy: curl.exe doesn't read the Windows proxy settings, so look them up here
+        $px = $null
+        if($proxy -eq 'none'){ [void]$cfg.Add(@('noproxy','*')) }
+        elseif($proxy){ $px = $proxy }
+        else{
+            try{
+                $tu = [uri]("$($logUri.Split('/')[0])//$($logUri.Split('/')[2])/")
+                $sp = [Net.WebRequest]::GetSystemWebProxy()
+                if($sp -and -not $sp.IsBypassed($tu)){
+                    $pu = $sp.GetProxy($tu)
+                    if($pu -and $pu.Authority -ne $tu.Authority){ $px = $pu.AbsoluteUri }
+                }
+            }catch{}
+        }
+        if($px){
+            [void]$cfg.Add(@('proxy',$px))
+            [void]$cfg.Add(@('proxy-anyauth',$null))      ## a proxy login uses the Windows logon (SSPI)
+            [void]$cfg.Add(@('proxy-user',':'))
+        }
+
+        if($p){
+            if(-not $sec){
+                errLog ERROR $tag "-p needs a kawamori key (-m or -l) holding 'username:password'"
+                Return $false
+            }
+            [void]$cfg.Add(@('user',$sec))
+        }
+
+        $haveCT = $false; $haveAcc = $false
+        if($headers){
+            foreach($hk in $headers.Keys){
+                $hn = ([string]$hk).Replace("`r",'').Replace("`n",'').Trim()
+                $hv = [string]$headers[$hk]
+                if($sec -and $hv -eq $in_use){
+                    $hv = $sec
+                    if($b){ $hv = "Bearer $hv" }
+                }
+                elseif($sec -and $hv.Contains($ph)){ $hv = $hv.Replace($ph,$sec) }
+                $hv = $hv.Replace("`r",'').Replace("`n",'')     ## no header injection
+                if($hn -eq 'Content-Type'){ $haveCT = $true }
+                elseif($hn -eq 'Accept'){ $haveAcc = $true }
+                [void]$cfg.Add(@('header',"${hn}: $hv"))
+            }
+        }
+
+        if($file){
+            if(-not (Test-Path -LiteralPath $file -PathType Leaf)){
+                errLog ERROR $tag "Data file not found: $file"
+                Return $false
+            }
+            [void]$cfg.Add(@('data-binary',"@$((Resolve-Path -LiteralPath $file).ProviderPath)"))
+        }
+        elseif($null -ne $json -and "$json" -ne ''){
+            if($json -isnot [string]){ $json = ConvertTo-Json -InputObject $json -Depth 20 -Compress }
+            if($sec){
+                if($json.Contains($ph)){ $json = $json.Replace($ph,$secJson) }
+                elseif($legacy -and $json.Contains($in_use)){ $json = $json.Replace($in_use,$secJson) }   ## older scripts
+            }
+            if(-not $haveCT){ [void]$cfg.Add(@('header','Content-Type: application/json; charset=utf-8')) }
+            if(-not $haveAcc){ [void]$cfg.Add(@('header','Accept: application/json')) }
+            [void]$cfg.Add(@('data-raw',$json))
+        }
+        elseif($null -ne $data -and "$data" -ne ''){
+            if($data -is [Collections.IDictionary]){
+                $parts = New-Object System.Collections.ArrayList
+                foreach($dk in $data.Keys){
+                    $dv = [string]$data[$dk]
+                    if($sec){
+                        if($dv -eq $in_use){ $dv = $sec }
+                        elseif($dv.Contains($ph)){ $dv = $dv.Replace($ph,$sec) }
+                    }
+                    [void]$parts.Add([uri]::EscapeDataString([string]$dk) + '=' + [uri]::EscapeDataString($dv))
+                }
+                $data = [string]::Join('&',$parts.ToArray())
+                $parts.Clear()
+            }
+            else{
+                $data = [string]$data
+                if($sec){
+                    if($data.Contains($ph)){ $data = $data.Replace($ph,$secUrl) }
+                    elseif($legacy -and $data.Contains($in_use)){ $data = $data.Replace($in_use,$sec) }   ## older scripts
+                }
+            }
+            [void]$cfg.Add(@('data-raw',$data))
+        }
+
+        ## Build the config text (curl unescapes \\ \" \r \n \t inside quoted values)
+        $sb = New-Object System.Text.StringBuilder
+        foreach($pair in $cfg){
+            [void]$sb.Append($pair[0])
+            if($null -ne $pair[1]){
+                $v = ([string]$pair[1]).Replace('\','\\').Replace('"','\"').Replace("`r",'\r').Replace("`n",'\n').Replace("`t",'\t')
+                [void]$sb.Append(' = "').Append($v).Append('"')
+            }
+            [void]$sb.Append("`n")
+        }
+        $cfg.Clear()
+        $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($sb.ToString())
+        [void]$sb.Clear()
+
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $curl.Path
+        $psi.Arguments = '--disable --silent --show-error -K -'     ## --disable: ignore any .curlrc
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+        $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $errTask = $proc.StandardError.ReadToEndAsync()         ## read both pipes so neither can fill up and stall curl
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        try{
+            $proc.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)    ## raw UTF-8, no console code page
+            $proc.StandardInput.BaseStream.Flush()
+        }
+        catch{}     ## curl exited early; its error is in stderr
+        finally{
+            [Array]::Clear($bytes,0,$bytes.Length)
+            try{ $proc.StandardInput.Close() }catch{}
+        }
+        $out = $outTask.Result
+        $err = $errTask.Result
+        $proc.WaitForExit()
+
+        if($proc.ExitCode -ne 0){
+            $e = "$err".Trim()
+            if($sec){ $e = $e.Replace($sec,'****').Replace($secUrl,'****') }
+            if($status){ Return @{ status = 0; body = ''; error = "curl exit $($proc.ExitCode): $e" } }
+            errLog ERROR $tag "curl exit $($proc.ExitCode) on $x $logUri" $e
+            Return $false
+        }
+
+        $code = 0
+        $i = $out.LastIndexOf("`n$mark")
+        if($i -ge 0){
+            [void][int]::TryParse($out.Substring($i + 1 + $mark.Length).Trim(),[ref]$code)
+            $out = $out.Substring(0,$i)
+        }
+
+        if($status){ Return @{ status = $code; body = $out; error = '' } }
+        if($code -ge 400){
+            errLog WARN $tag "HTTP $code on $x $logUri"
+            Return $false
+        }
+        Return $out
+    }
+    catch{
+        $e = "$($_.Exception.Message)"
+        if($sec){ $e = $e.Replace($sec,'****') }
+        errLog ERROR $tag "Failed on $x $logUri" $e
+        Return $false
+    }
+    finally{
+        if($proc){ $proc.Dispose() }
+        Remove-Variable sec,secUrl,secJson,u,hv,dv,data,json,headers,bytes,sb -ErrorAction SilentlyContinue
+    }
 }
 
 function jsonPath($obj,[string]$path){   #mp
@@ -2554,12 +2985,16 @@ function aiAsk(){   #mp
         $r = aiAsk -p $P -system 'You are a SOC analyst. Be brief.' -prompt ($findings | ConvertTo-Json -Depth 4)
         screenResultsForm -t $r.text -h 'AI summary' -f markdown
 
-    Session token (trade a client secret for a short-lived token; refreshed on expiry or 401):
+    Session token (trade a client secret for a short-lived token; refreshed on expiry or 401).
+    The secret goes in as {{mori}} and the reply is read with -raw + [regex], so neither the
+    secret nor the token passes through a cmdlet that PowerShell's module logging records:
         auth = { param($force,$P)
             if($force -or -not $P.tok -or (Get-Date) -ge $P.exp){
-                $id,$sec = (kawamori $P.key) -split ':',2
-                $s = restCall "$($P.base)/api/session" -method POST -body @{ client_id = $id; client_secret = $sec }
-                $P.tok = jsonPath $s 'data.token'; $P.exp = (Get-Date).AddSeconds([int](jsonPath $s 'data.ttl') - 30)
+                $s = restCall "$($P.base)/api/session" -method POST -mori $P.key -raw `
+                    -body @{ client_id = $P.id; client_secret = '{{mori}}' }
+                $P.tok = [regex]::Match($s,'"token"\s*:\s*"([^"]+)"').Groups[1].Value
+                $ttl = [regex]::Match($s,'"ttl"\s*:\s*(\d+)').Groups[1].Value
+                $P.exp = (Get-Date).AddSeconds([int]$ttl - 30)
             }
             @{ 'X-Session-Token' = $P.tok } }
 
